@@ -1,0 +1,135 @@
+import java.security.MessageDigest
+
+plugins {
+	id 'java'
+}
+
+group = 'com.dalae37.amazingant'
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_1_8
+	targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	if (JavaVersion.current().isJava9Compatible()) {
+		options.release = 8
+	}
+}
+
+// 내장 도구의 배포 목록과 ZIP 파일은 fullJar에만 포함
+processResources {
+	exclude 'com/dalae37/amazingant/distributions.properties'
+	// 비내장판과 내장판 모두 글꼴 두 개와 라이선스 필수
+	['NanumBarunGothic.ttf', 'NanumBarunGothicBold.ttf', 'LICENSE.txt'].each { name ->
+		inputs.file("src/main/resources/com/dalae37/amazingant/fonts/${name}")
+	}
+}
+
+tasks.withType(Jar).configureEach {
+	manifest {
+		attributes 'Main-Class': 'com.dalae37.amazingant.AmazingAnt'
+	}
+	from 'LICENSE'
+}
+
+jar {
+	archiveFileName = 'AmazingAnt.jar'
+}
+
+tasks.register('fullJar', Jar) {
+	group = 'build'
+	description = 'Ant와 Gradle을 내장한 AmazingAnt-full.jar 생성'
+	archiveFileName = 'AmazingAnt-full.jar'
+	entryCompression = ZipEntryCompression.STORED
+	from sourceSets.main.output
+
+	def list = file('src/main/resources/com/dalae37/amazingant/distributions.properties')
+	def distributions = new Properties()
+	list.withInputStream { distributions.load(it) }
+	def archives = distributions.keySet().collect { file("tools/gradle-${it}-bin.zip") }
+	from(list) {
+		into 'com/dalae37/amazingant'
+	}
+	from(archives) {
+		into 'tools'
+	}
+	doFirst {
+		distributions.each { version, checksum ->
+			def archive = file("tools/gradle-${version}-bin.zip")
+			if (!archive.isFile()) {
+				throw new GradleException("내장 도구 배포 파일 필요  ${archive}")
+			}
+			def digest = MessageDigest.getInstance('SHA-256')
+			archive.withInputStream { input ->
+				input.eachByte(65536) { bytes, count -> digest.update(bytes, 0, count) }
+			}
+			if (digest.digest().encodeHex().toString() != checksum) {
+				throw new GradleException("내장 도구 SHA-256 불일치  ${archive}")
+			}
+		}
+	}
+}
+
+tasks.register('bundledJar') {
+	group = 'build'
+	dependsOn fullJar
+}
+
+tasks.register('externalJar') {
+	group = 'build'
+	dependsOn jar
+}
+
+assemble {
+	dependsOn fullJar
+}
+
+// macOS에서 실행 파일명과 프로세스 이름을 AmazingAnt로 표시할 때만 앱 생성
+['macApp': 'jar', 'fullMacApp': 'fullJar'].each { taskName, jarTask ->
+	tasks.register(taskName, Exec) {
+		group = 'build'
+		def application = tasks.named(jarTask, Jar).get()
+		def full = jarTask == 'fullJar'
+		def home = System.getProperty('java.home')
+		def script = file('src/main/macos/package.sh')
+		def icon = file('src/main/resources/com/dalae37/amazingant/amazing-dock.png')
+		def dest = layout.buildDirectory.dir("macos/${full ? 'full' : 'standard'}").get().asFile
+		def archive = application.archiveFile.get().asFile
+		dependsOn application
+		inputs.files(archive, script, icon)
+		inputs.property('javaHome', home)
+		inputs.property('javaVersion', System.getProperty('java.runtime.version'))
+		outputs.dir(new File(dest, 'AmazingAnt.app'))
+		commandLine '/bin/sh', script, home, archive, icon, dest, full ? 'com.dalae37.amazingant.full' : 'com.dalae37.amazingant'
+	}
+}
+
+// 폐쇄망에서도 별도 테스트 라이브러리 없이 실행
+['unitTest': 'UnitChecks', 'integrationTest': 'IntegrationChecks', 'guiTest': 'GuiChecks',
+ 'fullIntegrationTest': 'IntegrationChecks', 'fullGuiTest': 'GuiChecks'].each { taskName, entry ->
+	tasks.register(taskName, JavaExec) {
+		group = 'verification'
+		dependsOn testClasses
+		if (taskName == 'unitTest') {
+			classpath = sourceSets.test.runtimeClasspath
+		} else {
+			// 테스트 클래스와 해당 배포 파일만 사용하여 내장 리소스가 섞이지 않도록 처리
+			def full = taskName.startsWith('full')
+			def application = tasks.named(full ? 'fullJar' : 'jar', Jar)
+			dependsOn application
+			classpath = files(sourceSets.test.output, application.flatMap { it.archiveFile })
+			systemProperty 'amazingant.expectedBundled', full
+		}
+		mainClass = "com.dalae37.amazingant.${entry}"
+		systemProperty 'gradle.home', gradle.gradleHomeDir
+		systemProperty 'file.encoding', 'UTF-8'
+	}
+}
+
+test {
+	dependsOn unitTest
+	// JavaExec로 실행하는 테스트만 포함
+	exclude '**/*'
+}

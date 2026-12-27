@@ -1,0 +1,128 @@
+package com.dalae37.amazingant;
+
+import java.io.*;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+import java.util.jar.*;
+import java.util.zip.*;
+
+final class Archive {
+	static final class Entry {
+		String hash, version = "";
+		long time;
+		int method;
+		public String toString() {
+			return hash + (version.isEmpty() ? "" : " (Major.Minor " + version + ")");
+		}
+	}
+
+	String hash;
+	final Map<String, Entry> files = new LinkedHashMap<>();
+	final Map<String, String> manifest = new TreeMap<>(), tools = new TreeMap<>();
+	final Map<String, byte[]> metadata = new LinkedHashMap<>();
+	final List<String> order = new ArrayList<>();
+
+	private void Attributes(String prefix, Attributes attributes) {
+		attributes.forEach((name, value) -> {
+			String key = name.toString().toLowerCase(Locale.ROOT);
+			Map<String, String> target = prefix.isEmpty() && (key.equals("ant-version") || key.equals("created-by")
+					|| key.equals("built-by") || key.equals("build-jdk") || key.equals("build-jdk-spec")) ? tools : manifest;
+			target.put(prefix + key, value.toString());
+		});
+	}
+
+	static Archive Read(Path file, boolean library) throws IOException {
+		if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 512L * Safe.MB) {
+			throw new IOException("JAR 경로 또는 크기 확인 필요 " + file);
+		}
+		Archive archive = new Archive();
+		archive.hash = Safe.Hash(file);
+		long total = 0, metaSize = 0;
+		Set<String> names = new HashSet<>();
+		try (ZipFile zip = new ZipFile(file.toFile())) {
+			if (zip.size() > 50000 || zip.size() == 0) {
+				throw new IOException("비정상 JAR 항목 수");
+			}
+			byte[] buffer = new byte[32768];
+			Enumeration<? extends ZipEntry> entries = zip.entries();
+			while (entries.hasMoreElements()) {
+				Safe.Check();
+				ZipEntry item = entries.nextElement();
+				String name = item.getName();
+				long size = item.getSize();
+				if (name.length() > 2048 || name.startsWith("/") || name.contains("\\") || name.contains(":")
+						|| Arrays.asList(name.split("/")).contains("..") || !names.add(name)
+						|| size < 0 || size > 128L * Safe.MB || (total += size) > 1024L * Safe.MB
+						|| size > 1024L * Math.max(1L, item.getCompressedSize()) || item.isDirectory() && size != 0) {
+					throw new IOException("비정상 압축 항목 또는 용량 제한 초과");
+				}
+				archive.order.add(name);
+				if (item.isDirectory()) {
+					// 디렉터리 항목을 별도로 저장하지 않는 빌드 도구도 있어 파일 비교에서 제외
+					continue;
+				}
+				boolean manifest = name.equalsIgnoreCase("META-INF/MANIFEST.MF");
+				boolean pom = library && (name.endsWith("/pom.properties") || name.endsWith("/pom.xml")
+						|| name.equals("pom.xml") || name.equals("pom.properties"));
+				if ((pom || manifest) && (size > 2 * Safe.MB || (metaSize += size) > 8 * Safe.MB)) {
+					throw new IOException("JAR 메타데이터 제한 초과");
+				}
+				ByteArrayOutputStream meta = pom || manifest ? new ByteArrayOutputStream() : null;
+				byte[] header = new byte[8];
+				MessageDigest digest = Safe.Digest();
+				CRC32 crc = new CRC32();
+				int count = 0;
+				try (InputStream in = zip.getInputStream(item)) {
+					int n;
+					while ((n = in.read(buffer)) != -1) {
+						Safe.Check();
+						// 압축 파일에 기록된 크기보다 실제로 풀리는 데이터가 많으면 즉시 중단
+						if (count + n > size) {
+							throw new IOException("압축 해제 크기 오류");
+						}
+						if (count < 8) {
+							System.arraycopy(buffer, 0, header, count, Math.min(8 - count, n));
+						}
+						count += n;
+						digest.update(buffer, 0, n);
+						crc.update(buffer, 0, n);
+						if (meta != null) {
+							meta.write(buffer, 0, n);
+						}
+					}
+				}
+				if (count != size || crc.getValue() != item.getCrc()) {
+					throw new IOException("JAR CRC 또는 길이 오류 " + name);
+				}
+				Entry entry = new Entry();
+				entry.hash = Safe.Hex(digest.digest());
+				entry.time = item.getTime();
+				entry.method = item.getMethod();
+				if (name.endsWith(".class")) {
+					try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(header))) {
+						if (count < 8 || in.readInt() != 0xcafebabe) {
+							throw new IOException("클래스 헤더 오류 " + name);
+						}
+						int minor = in.readUnsignedShort();
+						entry.version = in.readUnsignedShort() + "." + minor;
+					}
+				}
+				archive.files.put(name, entry);
+				if (manifest) {
+					if (!name.equals("META-INF/MANIFEST.MF")) {
+						throw new IOException("비표준 Manifest 경로 " + name);
+					}
+					Manifest mf = new Manifest(new ByteArrayInputStream(meta.toByteArray()));
+					archive.Attributes("", mf.getMainAttributes());
+					mf.getEntries().forEach((key, attrs) -> archive.Attributes(key + " / ", attrs));
+				} else if (pom) {
+					archive.metadata.put(name, meta.toByteArray());
+				}
+			}
+		} catch (IllegalArgumentException e) {
+			throw new IOException("JAR 구조 또는 인코딩 오류", e);
+		}
+		return archive;
+	}
+}

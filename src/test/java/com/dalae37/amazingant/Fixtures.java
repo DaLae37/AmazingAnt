@@ -1,0 +1,71 @@
+package com.dalae37.amazingant;
+
+import java.io.IOException;
+import java.nio.file.Path;
+
+import static com.dalae37.amazingant.UnitChecks.Write;
+
+final class Fixtures {
+	// 배포 파일과 별도로 테스트용 임시 디렉터리에 Ant 프로젝트 생성
+	static void Create(Path root) throws IOException {
+		Create(root.resolve("hello"), root.resolve("second"));
+	}
+
+	static void Create(Path hello, Path second) throws IOException {
+		Write(hello.resolve("build.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+				+ "<project name=\"hello\" default=\"jar\" basedir=\".\">\n"
+				+ "\t<property file=\"build.properties\"/>\n"
+				+ "\t<import file=\"config/compile.xml\"/>\n"
+				+ "\t<target name=\"jar\" depends=\"compile\">\n"
+				+ "\t\t<copy todir=\"${classes}/config\">\n"
+				+ "\t\t\t<fileset dir=\"resources\" includes=\"**/*.txt\" excludes=\"private*\"/>\n"
+				+ "\t\t</copy>\n"
+				+ "\t\t<jar destfile=\"dist/${app}.jar\" basedir=\"${classes}\">\n"
+				+ "\t\t\t<manifest>\n"
+				+ "\t\t\t\t<attribute name=\"Main-Class\" value=\"demo.Hello\"/>\n"
+				+ "\t\t\t\t<attribute name=\"Implementation-Version\" value=\"1.0\"/>\n"
+				+ "\t\t\t</manifest>\n"
+				+ "\t\t</jar>\n"
+				+ "\t</target>\n"
+				+ "</project>\n");
+		Write(hello.resolve("build.properties"), "app=hello\n"
+				+ "output=build\n"
+				+ "classes=${output}/classes\n");
+		Write(hello.resolve("config/compile.xml"), "<project name=\"common\">\n"
+				+ "\t<target name=\"compile\">\n"
+				+ "\t\t<mkdir dir=\"${classes}\"/>\n"
+				+ "\t\t<javac srcdir=\"src\" destdir=\"${classes}\" encoding=\"UTF-8\" debug=\"true\"\n"
+				+ "\t\t\t\tsource=\"1.8\" target=\"1.8\" includeantruntime=\"false\">\n"
+				+ "\t\t\t<include name=\"**/*.java\"/>\n"
+				+ "\t\t\t<compilerarg value=\"-parameters\"/>\n"
+				+ "\t\t</javac>\n"
+				+ "\t</target>\n"
+				+ "</project>\n");
+		Write(hello.resolve("src/demo/Hello.java"), "package demo;\n"
+				+ "\n"
+				+ "public class Hello {\n"
+				+ "\tpublic static void main(String[] args) {\n"
+				+ "\t\tSystem.out.println(\"안녕하세요.\");\n"
+				+ "\t}\n"
+				+ "}\n");
+		Write(hello.resolve("resources/message.txt"), "AmazingAnt\n");
+		Write(hello.resolve("resources/private.txt"), "excluded\n");
+
+		Write(second.resolve("build.xml"), "<project name=\"second\" default=\"package\">\n"
+				+ "\t<target name=\"package\">\n"
+				+ "\t\t<mkdir dir=\"build/classes\"/>\n"
+				+ "\t\t<javac srcdir=\"src\" destdir=\"build/classes\" release=\"11\" encoding=\"UTF-8\" includeantruntime=\"false\"/>\n"
+				+ "\t\t<jar destfile=\"dist/second.jar\">\n"
+				+ "\t\t\t<fileset dir=\"build/classes\"/>\n"
+				+ "\t\t</jar>\n"
+				+ "\t</target>\n"
+				+ "</project>\n");
+		Write(second.resolve("src/demo/Second.java"), "package demo;\n"
+				+ "\n"
+				+ "public class Second {\n"
+				+ "\tpublic int Number() {\n"
+				+ "\t\treturn 2;\n"
+				+ "\t}\n"
+				+ "}\n");
+	}
+}
