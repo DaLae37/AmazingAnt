@@ -2,6 +2,7 @@ package com.dalae37.amazingant;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import javax.imageio.ImageIO;
@@ -159,6 +160,11 @@ public final class GuiChecks {
 		Path a = UnitChecks.Jar(dir.resolve("기준.jar"), java.util.Collections.singletonMap("message.txt", new byte[]{1}), false);
 		Path b = UnitChecks.Jar(dir.resolve("압축.jar"), java.util.Collections.singletonMap("message.txt", new byte[]{1}), true);
 		Path c = UnitChecks.Jar(dir.resolve("변경.jar"), java.util.Collections.singletonMap("message.txt", new byte[]{2}), true);
+		String file = "demo/Legacy.java", source = "class Legacy { String s = \"가나다\"; }\r\n";
+		Path legacy = UnitChecks.Jar(dir.resolve("MS949.jar"), java.util.Collections.singletonMap(file, source.getBytes("MS949")), false);
+		Path utf = UnitChecks.Jar(dir.resolve("UTF-8.jar"), java.util.Collections.singletonMap(file, source.getBytes("UTF-8")), false);
+		Path edited = UnitChecks.Jar(dir.resolve("소스 변경.jar"),
+				java.util.Collections.singletonMap(file, source.replace("가나다", "라마바").getBytes("UTF-8")), false);
 		Path broken = UnitChecks.Write(dir.resolve("손상.jar"), "invalid");
 		SwingUtilities.invokeAndWait(() -> {
 			app.compare.doClick();
@@ -197,6 +203,25 @@ public final class GuiChecks {
 			Check(panel.status.getText().contains("리소스 불일치") && panel.differences.getText().contains("message.txt"),
 					panel.status.getText());
 			Preview(app, "gui-compare-change");
+			panel.left.setText(legacy.toString());
+			panel.right.setText(utf.toString());
+			panel.run.doClick();
+		});
+		Wait();
+		SwingUtilities.invokeAndWait(() -> {
+			Check(panel.status.getText().contains("소스 인코딩 차이") && panel.status.getText().contains("검증 성공")
+					&& panel.details.getSelectedIndex() == 3 && panel.encodings.getText().contains(file), panel.status.getText());
+			Preview(app, "gui-source-encoding");
+			Strict(true);
+			Check(panel.status.getText().contains("검증 실패"), "소스 인코딩 차이 엄격 검증");
+			Strict(false);
+			panel.right.setText(edited.toString());
+			panel.run.doClick();
+		});
+		Wait();
+		SwingUtilities.invokeAndWait(() -> {
+			Check(panel.status.getText().contains("소스 불일치") && panel.details.getSelectedIndex() == 0
+					&& panel.differences.getText().contains("내용 변경"), panel.status.getText());
 			panel.right.setText(broken.toString());
 			panel.run.doClick();
 		});
@@ -212,7 +237,7 @@ public final class GuiChecks {
 			app.compare.doClick();
 			Check(!panel.isShowing() && app.projects.isEmpty() && !app.apply.isEnabled(), "프로젝트로 돌아가기");
 		});
-		System.out.println("두 JAR 비교 패널, 파일 선택, 경로 입력, 동일·압축 차이·불일치·손상 판정, 취소, 초기화 통과");
+		System.out.println("두 JAR 비교 패널, 동일·압축 차이·소스 인코딩 차이·내용 변경·손상 판정, 취소, 초기화 통과");
 	}
 
 	private static void ChooseTool(JTextField field) {
@@ -236,6 +261,10 @@ public final class GuiChecks {
 	}
 
 	private static void ApplyProject(boolean cancel) {
+		ApplyProject(cancel, false);
+	}
+
+	private static void ApplyProject(boolean cancel, boolean mixed) {
 		AtomicBoolean completed = new AtomicBoolean();
 		long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
 		Timer confirm = new Timer(80, e -> {
@@ -251,10 +280,18 @@ public final class GuiChecks {
 				((Timer)e.getSource()).stop();
 				try {
 					String text = dialog.preview.getText();
-					Check(dialog.apply.isEnabled() && text.contains("hello_ant_1") && text.contains("build.xml")
-							&& text.contains("build.properties") && text.contains("config/compile.xml")
-							&& !text.contains("second"), "백업 경로, 삭제할 설정 및 검증 실패 프로젝트 제외");
-					Preview(dialog, "gui-apply");
+					Check(dialog.apply.isEnabled() && text.contains("build.xml"), "적용 가능 여부와 삭제할 설정");
+					if (mixed) {
+						Check(text.contains("second_ant") && text.contains("src/Legacy.java") && text.contains("MS949")
+								&& text.contains("UTF-8") && !text.contains("hello_ant"), "백업 경로와 변환 대상 파일별 인코딩");
+					} else {
+						Check(text.contains("hello_ant_1") && text.contains("build.properties") && text.contains("config/compile.xml")
+								&& !text.contains("second"), "백업 경로, 삭제할 설정 및 검증 실패 프로젝트 제외");
+					}
+					if (app.options.mode == Project.Mode.SKIP) {
+						Check(dialog.apply.getText().contains("검증 없이"), "검증 생략 경고");
+					}
+					Preview(dialog, mixed ? "gui-apply-encoding" : "gui-apply");
 					(cancel ? dialog.cancel : dialog.apply).doClick();
 					completed.set(true);
 				} finally {
@@ -268,119 +305,49 @@ public final class GuiChecks {
 		Check(completed.get() && app.busy != cancel, "백업 후 전환 및 취소");
 	}
 
-	private static void ReferenceFolder(Path path) {
-		AtomicBoolean found = new AtomicBoolean();
-		SwingUtilities.invokeLater(() -> {
-			for (Window window : app.getOwnedWindows()) {
-				if (window instanceof DirectoryDialog && window.isShowing()) {
-					DirectoryDialog dialog = (DirectoryDialog)window;
-					found.set("기존 JAR 폴더 선택".equals(dialog.getTitle()));
-					if (path == null) {
-						dialog.cancel.doClick();
-					} else {
-						dialog.picker.setCurrentDirectory(path.toFile());
-						dialog.confirm.doClick();
-					}
-				}
+	private static JButton EncodingButton(int row) {
+		JTable table = app.table;
+		Component cell = table.prepareRenderer(table.getCellRenderer(row, 8), row, 8);
+		for (Component child : ((Container)cell).getComponents()) {
+			if (child instanceof JButton && "변경".equals(((JButton)child).getText())) {
+				return (JButton)child;
 			}
-		});
-		app.referenceFolder.doClick();
-		Check(found.get(), "메인 화면의 기존 JAR 폴더 선택");
+		}
+		throw new AssertionError("소스 인코딩 변경 버튼 누락");
 	}
 
-	private static void Existing(Path jar, Path temp) throws Exception {
-		Path duplicate = temp.resolve("중복");
-		Files.copy(jar, Files.createDirectories(duplicate.resolve("1")).resolve("hello.jar"));
-		Files.copy(jar, Files.createDirectories(duplicate.resolve("2")).resolve("hello.jar"));
-		SwingUtilities.invokeAndWait(() -> {
-			Check(jar.equals(app.projects.get(0).reference) && app.projects.get(1).reference == null
-					&& app.connections.getText().equals("JAR 연결 1건   미연결 1건"), "프로젝트 분석 시 저장된 폴더 자동 연결");
-			app.validate();
-			Preview(app, "gui-existing");
-			Dimension size = app.getSize();
-			app.setSize(app.getMinimumSize());
-			app.validate();
-			Check(app.referencePath.getWidth() > 40 && app.referenceFolder.isShowing() && app.connections.isShowing(), "작은 화면의 폴더 선택");
-			Preview(app, "gui-existing-small");
-			app.setSize(size);
-			app.validate();
-			ReferenceFolder(null);
-			Check(!app.busy && jar.equals(app.projects.get(0).reference), "폴더 선택 취소 시 기존 연결 유지");
-			app.table.setValueAt(false, 1, 0);
-			app.verify.doClick();
-			Check(app.busy && !app.mode.isEnabled() && !app.referenceFolder.isEnabled(), "검증 중 방식 변경 차단");
-		});
-		Wait();
-		SwingUtilities.invokeAndWait(() -> {
-			Project p = app.projects.get(0);
-			Check(p.verified && p.existing && p.antLog.isEmpty() && app.apply.isEnabled(), app.log.getText());
-			app.mode.setSelectedItem(Project.Mode.BUILD);
-			Check(!app.apply.isEnabled() && p.result == null && p.reference == null
-					&& !app.referenceFolder.isShowing() && !app.connections.isShowing() && app.table.getColumnCount() == 8,
-					"Ant 직접 빌드 전환 시 폴더 숨김 및 이전 검증 결과 초기화");
-			app.mode.setSelectedItem(Project.Mode.EXISTING);
-			Check(app.busy, "같은 프로젝트에서 기존 JAR 폴더 다시 연결");
-		});
-		Wait();
-		SwingUtilities.invokeAndWait(() -> {
-			Check(jar.equals(app.projects.get(0).reference), "기존 JAR 폴더 복원");
-			ReferenceFolder(duplicate);
-			Check(app.busy, "폴더 선택 즉시 자동 연결");
-		});
-		Wait();
-		SwingUtilities.invokeAndWait(() -> {
-			Project p = app.projects.get(0);
-			Check(p.reference == null && p.mapping.contains("중복") && app.connections.getText().contains("미연결 2건"), "중복 연결 차단");
-			app.table.setRowSelectionInterval(0, 0);
-			Choose(app.assignJar, jar);
-			Check(jar.equals(p.reference) && p.mapping.equals("직접 지정") && app.connections.getText().contains("미연결 1건"),
-					"미연결 JAR 개별 지정 및 건수 갱신");
-			app.clearReference.doClick();
-		});
-		Wait();
-		SwingUtilities.invokeAndWait(() -> {
-			Check(app.referencePath.getText().isEmpty() && app.projects.stream().noneMatch(p -> p.reference != null)
-					&& !app.clearReference.isEnabled() && app.connections.getText().contains("미연결 2건"), "전체 연결 해제");
-			app.mode.setSelectedItem(Project.Mode.BUILD);
-			app.table.setValueAt(true, 1, 0);
-		});
-		System.out.println("메인 검증 방식 전환, 기존 JAR 자동 연결, 실제 Gradle 단독 빌드, 미연결·중복·개별 지정·해제 통과");
-	}
-
-	private static void Fallback(Path jar) throws Exception {
+	private static void EncodingAndSkip() throws Exception {
 		AtomicInteger prompts = new AtomicInteger();
-		String[] targets = new String[2];
 		Timer answer = new Timer(100, e -> {
-			for (Window window : app.getOwnedWindows()) {
-				if (!(window instanceof JDialog) || !window.isShowing()) {
+			for (Window w : app.getOwnedWindows()) {
+				if (!(w instanceof JDialog) || !w.isShowing()) {
 					continue;
 				}
-				JDialog dialog = (JDialog)window;
-				Component content = dialog.getContentPane().getComponent(0);
-				if ("기존 Ant JAR 선택".equals(dialog.getTitle()) && content instanceof JOptionPane) {
-					JOptionPane pane = (JOptionPane)content;
-					pane.setValue(pane.getOptions()[prompts.getAndIncrement() == 0 ? 0 : 1]);
-				} else if ("hello 기존 Ant JAR 지정".equals(dialog.getTitle()) && content instanceof JFileChooser) {
-					JFileChooser picker = (JFileChooser)content;
-					picker.setSelectedFile(jar.toFile());
-					picker.approveSelection();
-				} else {
-					dialog.dispose();
+				JDialog dialog = (JDialog)w;
+				if (dialog.getTitle().endsWith("인코딩 변환 확인")) {
+					JOptionPane pane = (JOptionPane)dialog.getContentPane().getComponent(0);
+					Preview(dialog, "gui-encoding-confirm");
+					pane.setValue(pane.getOptions()[prompts.getAndIncrement() == 0 ? 1 : 0]);
 				}
 			}
 		});
 		try {
 			SwingUtilities.invokeAndWait(() -> {
-				// 내장판에서는 Ant 설치 경로를 바꿀 수 없으므로 존재하지 않는 Target으로 실패 확인
-				if (BundledTools.INCLUDED) {
-					for (int i = 0; i < targets.length; i++) {
-						targets[i] = app.projects.get(i).target;
-						app.projects.get(i).target = "missing-ant-target";
-					}
-				} else {
-					app.options.ant = jar.getParent().resolve("missing-ant").toString();
-				}
+				Check(app.options.mode == Project.Mode.SKIP && app.verify.getText().equals("변환만 실행"), "검증 생략 버튼");
+				app.filter.setSelectedItem("인코딩 확인");
+				Check(app.table.getRowCount() == 1 && app.table.getValueAt(0, 8).toString().contains("변환 1개"), "인코딩 필터");
+				app.filter.setSelectedItem("전체 상태");
+				Preview(app, "gui-skip");
 				answer.start();
+				app.verify.doClick();
+				Check(app.busy && !app.mode.isEnabled(), "작업 도중 검증 방식 전환 차단");
+			});
+			Wait();
+			SwingUtilities.invokeAndWait(() -> {
+				Project hello = app.projects.get(0), second = app.projects.get(1);
+				Check(hello.skipped && !hello.verified && hello.result == null && app.apply.isEnabled(), app.log.getText());
+				Check(!second.Ready() && second.reason.contains("미승인") && second.antLog.isEmpty(), second.reason);
+				ApplyProject(true);
 				app.verify.doClick();
 			});
 			Wait();
@@ -388,24 +355,53 @@ public final class GuiChecks {
 			SwingUtilities.invokeAndWait(answer::stop);
 		}
 		SwingUtilities.invokeAndWait(() -> {
-			Project hello = app.projects.get(0), second = app.projects.get(1);
-			Check(prompts.get() == 2 && hello.verified && hello.existing && jar.equals(hello.reference)
-					&& hello.ant.contains("실패") && app.apply.isEnabled(), app.log.getText());
-			Check(!second.verified && second.reference == null && "대기".equals(second.gradle), "기존 JAR 선택 건너뛰기");
-			app.table.setRowSelectionInterval(0, 0);
-			app.disconnectJar.doClick();
+			Project second = app.projects.get(1);
+			Check(prompts.get() == 2 && second.Ready() && second.encodingApproved && second.skipped && !second.verified, app.log.getText());
+			app.table.setValueAt(false, 0, 0);
+			ApplyProject(true, true);
+			app.table.setValueAt(true, 0, 0);
+			app.filter.setSelectedItem("인코딩 확인");
+			Check(app.table.getRowCount() == 1 && app.table.convertRowIndexToModel(0) == 1
+					&& EncodingButton(0).isEnabled(), "필터 적용 후 변경 버튼 표시");
+			Rectangle cell = app.table.getCellRect(0, 8, true);
+			int x = cell.x + cell.width - 30, y = cell.y + cell.height / 2;
+			app.table.dispatchEvent(new MouseEvent(app.table, MouseEvent.MOUSE_MOVED, System.currentTimeMillis(),
+					0, x, y, 0, false));
+			Check(app.table.getCursor().getType() == Cursor.HAND_CURSOR, "인코딩 변경 커서 표시");
+			SwingUtilities.invokeLater(() -> {
+				for (Window w : app.getOwnedWindows()) {
+					if (w instanceof JDialog && w.isShowing() && ((JDialog)w).getTitle().endsWith("소스 인코딩")) {
+						JOptionPane pane = (JOptionPane)((JDialog)w).getContentPane().getComponent(0);
+						JPanel group = (JPanel)((Object[])pane.getMessage())[0];
+						Preview(w, "gui-encoding");
+						((JComboBox<?>)group.getComponent(2)).setSelectedIndex(2);
+						pane.setValue(JOptionPane.OK_OPTION);
+					}
+				}
+			});
+			app.table.dispatchEvent(new MouseEvent(app.table, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+					0, x, y, 1, false, MouseEvent.BUTTON1));
+			Check(app.busy && !second.Ready(), "설정 변경 시 해당 결과만 초기화");
 		});
 		Wait();
 		SwingUtilities.invokeAndWait(() -> {
-			Check(!app.apply.isEnabled() && app.table.getColumnCount() == 8, "연결 해제 시 기존 JAR 판정 초기화");
-			if (BundledTools.INCLUDED) {
-				for (int i = 0; i < targets.length; i++) {
-					app.projects.get(i).target = targets[i];
-				}
-			} else {
-				app.options.ant = app.options.gradle;
-			}
-			System.out.println("Ant 실패 시 선택한 기존 JAR로 검증 계속, 건너뛰기 및 연결 해제 통과");
+			Project second = app.projects.get(1);
+			Check(app.projects.get(0).Ready() && !second.encodingApproved && !second.Ready()
+					&& second.charset.target.equals("MS949") && second.charset.changes.isEmpty(), app.log.getText());
+			app.filter.setSelectedItem("전체 상태");
+			app.mode.setSelectedItem(Project.Mode.BUILD);
+			Check(!app.apply.isEnabled() && app.projects.stream().noneMatch(p -> p.skipped), "검증 모드 변경 후 이전 결과 해제");
+			second.target = "missing-ant-target";
+			app.table.setValueAt(false, 0, 0);
+			app.verify.doClick();
+		});
+		Wait();
+		SwingUtilities.invokeAndWait(() -> {
+			Project second = app.projects.get(1);
+			Check(!second.Ready() && second.ant.equals("실패") && second.gradle.equals("대기") && !app.apply.isEnabled(), second.reason);
+			second.target = "package";
+			app.table.setValueAt(true, 0, 0);
+			System.out.println("검증 생략, 인코딩 승인·거부, 프로젝트별 재검사, Ant 실패 후 검증 중단 통과");
 		});
 	}
 
@@ -416,6 +412,7 @@ public final class GuiChecks {
 		Path examples = temp.resolve("examples");
 		try {
 			Fixtures.Create(examples);
+			Fixtures.Legacy(examples.resolve("second/src/Legacy.java"), "MS949");
 			UnitChecks.Write(examples.resolve("hello_ant/keep.txt"), "기존 백업");
 			UnitChecks.Write(examples.resolve("hello_ant/build.xml"), "이전 Ant 설정");
 			Path saved = UnitChecks.Write(temp.resolve("설정/settings.properties"),
@@ -429,7 +426,7 @@ public final class GuiChecks {
 				Fonts();
 				Preview(app, "gui-empty");
 				Check(!app.verify.isEnabled() && !app.apply.isEnabled(), "폴더 선택 전 작업 차단");
-				Check(app.table.getColumnCount() == 8, "기존 JAR 열 기본 숨김");
+				Check(app.table.getColumnCount() == 9 && app.table.getColumnName(8).equals("소스 인코딩"), "인코딩 열");
 				Settings(panel -> {
 					Window window = SwingUtilities.getWindowAncestor(panel);
 					Check(panel.strict.isShowing() && panel.target.isShowing() && panel.timeout.isShowing(), "한 화면에서 빌드 및 엄격 검증 설정");
@@ -450,12 +447,10 @@ public final class GuiChecks {
 					panel.target.setText("취소");
 				}, JOptionPane.CANCEL_OPTION);
 				Check(!app.options.strict && app.options.mode == Project.Mode.BUILD && app.options.target.isEmpty(), "설정 취소");
-				Check("Ant와 Gradle 빌드 후 비교".equals(app.mode.getSelectedItem().toString()) && !app.referenceFolder.isShowing(),
-						"기본 검증 방식 및 기존 JAR 폴더 숨김");
-				app.mode.setSelectedItem(Project.Mode.EXISTING);
-				Check("기존 JAR과 Gradle 빌드 결과 비교".equals(app.mode.getSelectedItem().toString())
-						&& app.table.getColumnCount() == 9 && app.referenceFolder.isShowing(), "기존 JAR 검증 시 폴더와 연결 열 표시");
-				ReferenceFolder(jar.getParent());
+				Check("Ant와 Gradle 빌드 후 비교".equals(app.mode.getSelectedItem().toString()) && app.mode.getItemCount() == 2,
+						"기본 검증 방식");
+				app.mode.setSelectedItem(Project.Mode.SKIP);
+				Check("검증 안 함".equals(app.mode.getSelectedItem().toString()), "검증 생략 방식");
 				Fonts();
 				Settings(panel -> {
 					panel.strict.setSelected(true);
@@ -466,13 +461,13 @@ public final class GuiChecks {
 					panel.target.setText("compile");
 					panel.timeout.setValue(60);
 				}, JOptionPane.OK_OPTION);
-				Check(!app.busy && app.table.getColumnCount() == 9, "프로젝트 선택 전 기존 JAR 폴더 즉시 저장");
+				Check(!app.busy && app.table.getColumnCount() == 9, "프로젝트 선택 전 검증 방식 저장");
 				Settings(panel -> panel.target.setText("취소"), JOptionPane.CANCEL_OPTION);
 				app.dispose();
 				app = new AmazingAnt(saved);
 				app.setVisible(true);
-				Check(app.options.strict && app.options.timeout == 60 && app.options.mode == Project.Mode.EXISTING
-						&& app.mode.getSelectedItem() == Project.Mode.EXISTING && app.referencePath.getText().equals(jar.getParent().toString())
+				Check(app.options.strict && app.options.timeout == 60 && app.options.mode == Project.Mode.SKIP
+						&& app.mode.getSelectedItem() == Project.Mode.SKIP
 						&& app.options.ant.equals(BundledTools.INCLUDED ? "" : "테스트 Ant")
 						&& app.options.gradle.equals(BundledTools.INCLUDED ? "" : "테스트 Gradle") && app.options.target.equals("compile")
 						&& app.table.getColumnCount() == 9, "종료 후 설정 복구");
@@ -501,8 +496,7 @@ public final class GuiChecks {
 				Check(app.table.getRowCount() == 2 && app.verify.isEnabled() && !app.apply.isEnabled(), app.log.getText());
 				Check(app.projects.stream().noneMatch(p -> p.verified), "분석만 한 경우 적용 금지");
 			});
-			Existing(jar, temp);
-			Fallback(jar);
+			EncodingAndSkip();
 			SwingUtilities.invokeAndWait(() -> {
 				Strict(true);
 				Check(app.all.isSelected(), "전체 선택 상태");
@@ -560,6 +554,7 @@ public final class GuiChecks {
 			SwingUtilities.invokeAndWait(() -> {
 				Path target = examples.resolve("hello"), backup = examples.resolve("hello_ant_1");
 				app.filter.setSelectedItem("적용 완료");
+				Check(!EncodingButton(0).isEnabled(), "적용 완료 후 인코딩 변경 차단");
 				Check(app.table.getRowCount() == 1 && app.table.getValueAt(0, 7).equals("적용 완료")
 						&& target.equals(app.projects.get(0).appliedPath)
 						&& Files.isRegularFile(target.resolve("build.gradle"))

@@ -4,11 +4,11 @@ import java.nio.file.*;
 import java.util.*;
 
 final class Project {
-	static final String NEEDS_VERIFICATION = "보류 (선택 및 검증 성공 필요)";
+	static final String NEEDS_VERIFICATION = "보류 (선택 및 변환 필요)";
 
 	enum Mode {
 		BUILD("Ant와 Gradle 빌드 후 비교"),
-		EXISTING("기존 JAR과 Gradle 빌드 결과 비교");
+		SKIP("검증 안 함");
 		final String label;
 		Mode(String label) {
 			this.label = label;
@@ -23,6 +23,7 @@ final class Project {
 		int timeout = 300;
 		boolean strict;
 		Mode mode = Mode.BUILD;
+		final Map<String, String> encodings = new HashMap<>();
 
 		Options() {
 			Path home = Paths.get(jdk);
@@ -56,10 +57,13 @@ final class Project {
 	final List<Libraries.Library> libraries = new ArrayList<>();
 	final List<String> conflicts = new ArrayList<>();
 
-	boolean checked = true, existing, verified, strict;
-	Path reference, appliedPath, backupPath;
-	String mapping = "미지정", ant = "대기", gradle = "대기", applied = "대기", reason = "";
-	String antLog = "", gradleLog = "", antFailure = "", gradleFailure = "", verifiedFingerprint = "", referenceHash = "";
+	String compileFile;
+	int compileIndex;
+	SourceEncoding charset = new SourceEncoding("", "");
+	boolean checked = true, skipped, verified, strict, encodingApproved;
+	Path appliedPath, backupPath;
+	String ant = "대기", gradle = "대기", applied = "대기", reason = "";
+	String antLog = "", gradleLog = "", antFailure = "", gradleFailure = "", verifiedFingerprint = "";
 	Comparison.Result result;
 
 	Project(Path root) {
@@ -67,11 +71,23 @@ final class Project {
 		name = root.getFileName().toString();
 	}
 
+	boolean Analyzed() {
+		return review.isEmpty() && charset.errors.isEmpty();
+	}
+
+	boolean Ready() {
+		return (skipped || verified) && !verifiedFingerprint.isEmpty() && Analyzed()
+				&& (charset.changes.isEmpty() || encodingApproved);
+	}
+
 	String Analysis() {
-		return review.isEmpty() ? "분석 완료" : "수동 검토";
+		return Analyzed() ? "분석 완료" : "수동 검토";
 	}
 
 	String Status() {
+		if (skipped) {
+			return "검증 안 함";
+		}
 		Comparison.Result comparison = result;
 		return comparison != null ? comparison.Status() : reason.isEmpty() ? "대기" : "검증 불가";
 	}
@@ -83,7 +99,7 @@ final class Project {
 
 	// 빌드와 원본 확인까지 끝난 비교 결과에만 현재 검증 기준을 적용
 	boolean Evaluate(boolean strict) {
-		if (result == null || verifiedFingerprint.isEmpty() || !review.isEmpty()) {
+		if (result == null || verifiedFingerprint.isEmpty() || !Analyzed() || skipped) {
 			return false;
 		}
 		this.strict = strict;
@@ -100,9 +116,9 @@ final class Project {
 	}
 
 	void Reset() {
-		verified = existing = false;
+		verified = skipped = encodingApproved = strict = false;
 		result = null;
-		reason = antLog = gradleLog = antFailure = gradleFailure = verifiedFingerprint = referenceHash = "";
+		reason = antLog = gradleLog = antFailure = gradleFailure = verifiedFingerprint = "";
 		ant = gradle = "대기";
 		if (!"적용 완료".equals(applied)) {
 			applied = "대기";
@@ -113,7 +129,9 @@ final class Project {
 		return root + "\nTarget  " + target + "\nJAR  " + jar + "\n컴파일 출력  " + classes
 				+ "\n소스  " + sources + "\nsource / target / release  " + source + " / " + level + " / " + release
 				+ "\ndebug / debuglevel / fork  " + debug + " / " + debugLevel + " / " + fork
-				+ "\ndeprecation / nowarn  " + deprecation + " / " + nowarn + "\n인코딩  " + encoding + "\n컴파일러 인수  " + args + "\n클래스패스  " + classpath
+				+ "\ndeprecation / nowarn  " + deprecation + " / " + nowarn
+				+ "\nAnt 인코딩  " + (encoding.isEmpty() ? "미지정" : encoding) + "\n컴파일 인코딩  " + charset.target
+				+ "\n컴파일러 인수  " + args + "\n클래스패스  " + classpath
 				+ "\n리소스  " + resources + "\nJAR 내용  " + contents + "\nManifest  " + manifest
 				+ "\n\n" + String.join("\n", notes) + "\n" + String.join("\n", review);
 	}

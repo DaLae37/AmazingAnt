@@ -21,7 +21,14 @@ final class ApplyDialog extends JDialog {
 		((BorderLayout)top.getLayout()).setVgap(8);
 		top.add(Label("프로젝트 " + selected.size() + "개를 백업하고 현재 폴더를 Gradle로 전환합니다.", 15, INK, true),
 				BorderLayout.NORTH);
-		top.add(Label("아래 Ant 설정을 삭제하고 build.gradle과 settings.gradle을 생성합니다.", 13, INK, false));
+		int changes = selected.stream().mapToInt(p -> p.charset.changes.size()).sum();
+		top.add(Label(changes == 0 ? "아래 Ant 설정을 삭제하고 build.gradle과 settings.gradle을 생성합니다."
+				: "Java 소스 " + changes + "개의 인코딩을 변환하고 아래 Ant 설정을 Gradle 설정으로 교체합니다.", 13, INK, false));
+		if (selected.stream().anyMatch(p -> p.skipped)) {
+			top.add(Label("검증 안 함  ·  빌드 성공 여부와 JAR 일치 여부를 확인하지 않았습니다.", 14,
+					new Color(174, 60, 35), true), BorderLayout.SOUTH);
+			apply.setText("검증 없이 백업 후 전환");
+		}
 		add(top, BorderLayout.NORTH);
 
 		JPanel body = Bar(Color.WHITE, 16, 20);
@@ -29,9 +36,9 @@ final class ApplyDialog extends JDialog {
 		preview.setEditable(false);
 		preview.setMargin(new Insets(10, 12, 10, 12));
 		preview.setLineWrap(true);
-		preview.setRows(Math.min(14, Math.max(7, selected.size() * 6)));
+		preview.setRows(Math.min(14, selected.size() * 7 + (changes == 0 ? 0 : 2 + changes)));
 		preview.setColumns(60);
-		preview.getAccessibleContext().setAccessibleName("프로젝트별 백업 경로와 삭제할 Ant 설정");
+		preview.getAccessibleContext().setAccessibleName("프로젝트별 백업 경로, 삭제할 Ant 설정과 변환할 소스");
 		JScrollPane paths = new JScrollPane(preview);
 		paths.setBorder(BorderFactory.createLineBorder(LINE));
 		body.add(paths);
@@ -66,7 +73,9 @@ final class ApplyDialog extends JDialog {
 				StringJoiner text = new StringJoiner("\n\n");
 				for (Project p : selected) {
 					text.add(p.name + "\n현재 폴더    " + p.root + "\nAnt 백업     " + AntBackup.Next(p)
-							+ "\n삭제할 설정    " + String.join(", ", p.antFiles));
+							+ "\n삭제할 설정    " + String.join(", ", p.antFiles)
+							+ (p.charset.details.isEmpty() ? "" : "\n변환할 소스    " + p.charset.changes.size() + "개\n"
+									+ String.join("\n", p.charset.details)));
 				}
 				return text.toString();
 			}

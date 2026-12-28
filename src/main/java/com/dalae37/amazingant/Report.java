@@ -39,9 +39,11 @@ final class Report {
 		row.put("Ant 실패 사유", p.antFailure);
 		row.put("Gradle 빌드", p.gradle);
 		row.put("Gradle 실패 사유", p.gradleFailure);
-		row.put("기존 Ant JAR 사용", p.existing);
-		row.put("기존 Ant JAR 경로", p.reference == null ? "" : p.reference);
-		row.put("연결 상태", p.mapping);
+		row.put("Ant 인코딩", p.encoding);
+		row.put("컴파일 인코딩", p.charset.target);
+		row.put("인코딩 검사", p.charset.Summary());
+		row.put("소스 인코딩 변환 승인", p.encodingApproved);
+		row.put("검증 생략", p.skipped);
 		row.put("비교 결과", p.Status());
 		row.put("엄격 검증", p.strict);
 		row.put("검증 성공", p.verified);
@@ -50,6 +52,8 @@ final class Report {
 		row.put("비교 SHA-256", p.result == null ? "" : p.result.right);
 		row.put("컴파일 클래스패스", p.result == null ? "" : p.result.classpath);
 		row.put("포장 차이", p.result == null ? Collections.emptyList() : p.result.packaging);
+		row.put("JAR 소스 인코딩 차이", p.result == null ? Collections.emptyList() : p.result.encodings);
+		row.put("변환한 소스", p.appliedPath == null ? Collections.emptyList() : p.charset.details);
 		row.put("불일치 파일", p.result == null ? Collections.emptyList() : p.result.differences);
 		row.put("적용 상태", p.applied);
 		row.put("적용 경로", p.appliedPath == null ? "" : p.appliedPath);

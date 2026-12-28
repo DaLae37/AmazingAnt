@@ -62,9 +62,7 @@ final class GradleGenerator {
 				out.append("\ttargetCompatibility = ").append(Quote(p.level)).append("\n");
 			}
 		}
-		if (!p.encoding.isEmpty()) {
-			out.append("\toptions.encoding = ").append(Quote(p.encoding)).append("\n");
-		}
+		out.append("\toptions.encoding = ").append(Quote(p.charset.target)).append("\n");
 		out.append("\toptions.debug = ").append(p.debug).append("\n");
 		if (p.debug && !p.debugLevel.isEmpty()) {
 			out.append("\toptions.debugOptions.debugLevel = ").append(Quote(p.debugLevel)).append("\n");

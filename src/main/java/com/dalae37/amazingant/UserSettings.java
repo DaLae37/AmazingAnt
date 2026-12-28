@@ -62,19 +62,20 @@ final class UserSettings {
 		options.target = values.getProperty("target", "");
 		options.timeout = Number("timeout", 1, 86400, options.timeout);
 		options.strict = Flag("strict", false);
-		options.mode = Project.Mode.EXISTING.name().equals(values.getProperty("mode")) ? Project.Mode.EXISTING : Project.Mode.BUILD;
-	}
-
-	Path Reference() {
-		String dir = values.getProperty("reference", "");
-		return dir.isEmpty() ? null : Paths.get(dir);
+		options.mode = Project.Mode.SKIP.name().equals(values.getProperty("mode")) ? Project.Mode.SKIP : Project.Mode.BUILD;
+		options.encodings.clear();
+		for (String key : values.stringPropertyNames()) {
+			if (key.matches("encoding[.][a-f0-9]{64}") && SourceEncoding.CHOICES.contains(values.getProperty(key))) {
+				options.encodings.put(key, values.getProperty(key));
+			}
+		}
 	}
 
 	String ProjectFolder() {
 		return values.getProperty("projectFolder", "");
 	}
 
-	void Save(Project.Options options, Path reference, String projectFolder) throws IOException {
+	void Save(Project.Options options, String projectFolder) throws IOException {
 		CheckPath();
 		Properties next = new Properties();
 		next.setProperty("jdk", options.jdk);
@@ -94,10 +95,8 @@ final class UserSettings {
 		next.setProperty("timeout", Integer.toString(options.timeout));
 		next.setProperty("strict", Boolean.toString(options.strict));
 		next.setProperty("mode", options.mode.name());
-		if (reference != null) {
-			next.setProperty("reference", reference.toString());
-			next.setProperty("projectFolder", projectFolder);
-		}
+		next.setProperty("projectFolder", projectFolder);
+		next.putAll(options.encodings);
 		Files.createDirectories(file.getParent());
 		Path temp = Files.createTempFile(file.getParent(), "settings-", ".tmp");
 		try {

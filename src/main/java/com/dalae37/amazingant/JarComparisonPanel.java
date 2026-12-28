@@ -18,7 +18,7 @@ final class JarComparisonPanel extends JPanel {
 	final JButton chooseLeft = new JButton("파일 선택"), chooseRight = new JButton("파일 선택");
 	final JButton run = new JButton("비교 실행"), clear = new JButton("초기화");
 	final JLabel status = Label("", 17, INK, true);
-	final JTextArea hashes = Text(), differences = Text(), packaging = Text(), files = Text();
+	final JTextArea hashes = Text(), differences = Text(), packaging = Text(), files = Text(), encodings = Text();
 	final JTabbedPane details = new JTabbedPane();
 	private final JLabel criteria = Label("", 13, MUTED, false);
 	private final JLabel hint = Label("", 14, MUTED, false);
@@ -74,6 +74,7 @@ final class JarComparisonPanel extends JPanel {
 		details.addTab("불일치 내역", new JScrollPane(differences));
 		details.addTab("압축 및 빌드 정보", new JScrollPane(packaging));
 		details.addTab("일치 파일", new JScrollPane(files));
+		details.addTab(Comparison.ENCODING, new JScrollPane(encodings));
 		result.add(details, BorderLayout.CENTER);
 		hint.setHorizontalAlignment(SwingConstants.CENTER);
 		hint.setOpaque(true);
@@ -135,7 +136,7 @@ final class JarComparisonPanel extends JPanel {
 	void Criteria(boolean strict) {
 		this.strict = strict;
 		criteria.setText(strict ? "엄격 검증  ·  전체 JAR의 SHA-256까지 같아야 합니다."
-				: "일반 검증  ·  압축 방식과 빌드 시간 차이는 따로 표시합니다.");
+				: "일반 검증  ·  압축 방식, 빌드 시간과 Java 소스의 인코딩 차이는 따로 표시합니다.");
 		if (comparison != null) {
 			Verdict();
 		}
@@ -151,7 +152,7 @@ final class JarComparisonPanel extends JPanel {
 	private void Reset() {
 		if (comparison != null) {
 			comparison = null;
-			for (JTextArea area : new JTextArea[]{hashes, differences, packaging, files}) {
+			for (JTextArea area : new JTextArea[]{hashes, differences, packaging, files, encodings}) {
 				area.setText("");
 			}
 		}
@@ -201,13 +202,14 @@ final class JarComparisonPanel extends JPanel {
 		status.setText("비교 중…");
 		hint.setText("두 JAR의 SHA-256과 내부 파일을 확인하고 있습니다.");
 		worker = new SwingWorker<Comparison.Result, Void>() {
-			private String changes, info, matches;
+			private String changes, info, matches, sources;
 
 			protected Comparison.Result doInBackground() throws IOException {
 				Comparison.Result value = Comparison.Compare(Paths.get(first), Paths.get(second));
 				Safe.Check();
 				changes = Safe.Redact(String.join("\n\n", value.differences)).replace(" → ", "\n     →  ");
 				info = Safe.Redact(String.join("\n", value.packaging));
+				sources = Safe.Redact(String.join("\n\n", value.encodings)).replace("  |  ", "\n     ");
 				matches = Safe.Redact(String.join("\n", value.files));
 				return value;
 			}
@@ -226,13 +228,15 @@ final class JarComparisonPanel extends JPanel {
 							+ "\n컴파일 클래스패스    " + comparison.classpath);
 					differences.setText(changes.isEmpty() ? "불일치 내역이 없습니다." : changes);
 					packaging.setText(info.isEmpty() ? "압축 및 빌드 정보 차이가 없습니다." : info);
+					encodings.setText(sources.isEmpty() ? "소스 인코딩 차이가 없습니다." : sources);
 					files.setText(matches.isEmpty() ? "일치하는 파일이 없습니다." : matches);
-					for (JTextArea area : new JTextArea[]{hashes, differences, packaging, files}) {
+					for (JTextArea area : new JTextArea[]{hashes, differences, packaging, files, encodings}) {
 						area.setCaretPosition(0);
 					}
 					details.setTitleAt(0, "불일치 내역 (" + comparison.differences.size() + ")");
 					details.setTitleAt(2, "일치 파일 (" + comparison.files.size() + ")");
-					details.setSelectedIndex(!changes.isEmpty() ? 0 : !info.isEmpty() ? 1 : 2);
+					details.setTitleAt(3, Comparison.ENCODING + " (" + comparison.encodings.size() + ")");
+					details.setSelectedIndex(!changes.isEmpty() ? 0 : !sources.isEmpty() ? 3 : !info.isEmpty() ? 1 : 2);
 					cards.show(result.getParent(), "result");
 				} catch (InterruptedException | ExecutionException e) {
 					status.setForeground(ERROR);

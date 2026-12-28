@@ -6,7 +6,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
-import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 final class Builds implements AutoCloseable {
@@ -91,6 +91,7 @@ final class Builds implements AutoCloseable {
 			throw new IOException("JDK 설치 경로 확인 필요");
 		}
 		Path java = jdk.resolve(WINDOWS ? "bin/java.exe" : "bin/java");
+		// 로그는 UTF-8로 수집하고 Java 소스는 Ant와 Gradle의 컴파일 옵션으로 별도 지정
 		List<String> command = new ArrayList<>(Arrays.asList(java.toString(), "-Dfile.encoding=UTF-8",
 				"-Duser.home=" + work.getParent().resolve("home")));
 		if (ant) {
@@ -294,13 +295,30 @@ final class Builds implements AutoCloseable {
 		}
 	}
 
-	void Verify(Project p, Function<Project, Path> chooseReference) {
+	void Verify(Project p, Predicate<Project> approveEncoding) {
 		p.Reset();
-		p.strict = options.strict;
+		p.strict = options.mode == Project.Mode.BUILD && options.strict;
 		Path temp = null;
 		try {
-			if (!p.review.isEmpty() || p.script.isEmpty()) {
-				throw new IOException("수동 검토 필요 " + p.review);
+			if (!p.Analyzed() || p.script.isEmpty()) {
+				throw new IOException("수동 검토 필요 " + (p.charset.errors.isEmpty() ? p.review : p.charset.errors));
+			}
+			if (!p.charset.changes.isEmpty()) {
+				if (approveEncoding == null || !approveEncoding.test(p)) {
+					throw new IOException("소스 인코딩 변환 미승인");
+				}
+				Safe.Check();
+				p.encodingApproved = true;
+				log.accept(p.name + "  소스 인코딩 변환 승인  " + p.charset.Status());
+			}
+			if (options.mode == Project.Mode.SKIP) {
+				if (!p.fingerprint.equals(Safe.Snapshot(p.root, null))) {
+					throw new IOException("분석 후 원본 변경. 재분석 필요");
+				}
+				p.ant = p.gradle = "생략";
+				p.verifiedFingerprint = p.fingerprint;
+				p.skipped = true;
+				return;
 			}
 			temp = Files.createTempDirectory("AmazingAnt-").toRealPath();
 			if (temp.startsWith(p.root)) {
@@ -317,55 +335,33 @@ final class Builds implements AutoCloseable {
 					"build.gradle.dcl", "settings.gradle.dcl", "buildSrc", "gradle", "gradle.properties", "build-gradle")) {
 				Safe.RemoveTree(Safe.Local(work, name));
 			}
+			// 적용 후와 동일하게 Gradle 사본의 소스를 먼저 변환하고 JAR에도 변환된 소스를 포함
+			p.charset.ConvertCopy(p, work);
 			Apply.Write(work, p);
-			Path baseline = null;
-			if (options.mode == Project.Mode.BUILD) {
-				if (!snapshot.equals(Safe.Snapshot(p.root, antDir))) {
-					throw new IOException("사본 생성 중 원본 변경");
-				}
-				Path jar = Safe.Local(antDir, p.jar);
-				Path classes = Safe.Local(antDir, p.classes);
-				log.accept(p.name + "  Ant 빌드");
-				try {
-					// 이전 빌드 결과는 사본에서만 지우고 mkdir 없이 javac를 호출하는 경우에도 빈 출력 폴더를 준비
-					if (Files.isDirectory(classes, LinkOption.NOFOLLOW_LINKS)) {
-						Safe.RemoveTree(classes);
-					}
-					Files.createDirectories(classes);
-					Files.deleteIfExists(jar);
-					Run(true, antDir, p);
-					if (!Files.isRegularFile(jar, LinkOption.NOFOLLOW_LINKS)) {
-						throw new IOException("Ant 결과물 누락");
-					}
-					baseline = jar;
-					p.ant = "성공";
-				} catch (IOException e) {
-					p.ant = "실패";
-					p.antFailure = Safe.Error(e);
-					p.antLog += "\n" + p.antFailure;
-					log.accept("Ant 실패  " + Safe.Error(e));
-				}
+			if (!snapshot.equals(Safe.Snapshot(p.root, antDir))) {
+				throw new IOException("사본 생성 중 원본 변경");
 			}
-			if (baseline == null) {
-				if (p.reference == null && chooseReference != null) {
-					Safe.Check();
-					Path selected = chooseReference.apply(p);
-					Safe.Check();
-					if (selected != null) {
-						Workflow.Reference(p, selected, "직접 지정");
-					}
+			Path jar = Safe.Local(antDir, p.jar);
+			Path classes = Safe.Local(antDir, p.classes);
+			log.accept(p.name + "  Ant 빌드");
+			try {
+				// 이전 빌드 결과는 사본에서만 지우고 mkdir 없이 javac를 호출하는 경우에도 빈 출력 폴더를 준비
+				if (Files.isDirectory(classes, LinkOption.NOFOLLOW_LINKS)) {
+					Safe.RemoveTree(classes);
 				}
-				if (p.reference == null) {
-					throw new IOException("기존 Ant JAR 미지정. 프로젝트를 우클릭해 기존 JAR을 지정한 후 다시 검증하세요.");
+				Files.createDirectories(classes);
+				Files.deleteIfExists(jar);
+				p.charset.PrepareAnt(p, antDir);
+				Run(true, antDir, p);
+				if (!Files.isRegularFile(jar, LinkOption.NOFOLLOW_LINKS)) {
+					throw new IOException("Ant 결과물 누락");
 				}
-				p.existing = true;
-				p.ant = p.ant.equals("실패") ? "실패 → 기존 JAR" : "기존 JAR 사용";
-				baseline = p.reference;
-				if (!Files.isRegularFile(baseline, LinkOption.NOFOLLOW_LINKS) || Files.size(baseline) > 512L * Safe.MB) {
-					throw new IOException("기존 Ant JAR 경로 또는 크기 확인 필요");
-				}
-				p.referenceHash = Safe.Hash(baseline);
-				log.accept("기존 Ant JAR 사용  " + baseline);
+				p.ant = "성공";
+			} catch (IOException e) {
+				p.ant = "실패";
+				p.antFailure = Safe.Error(e);
+				p.antLog += "\n" + p.antFailure;
+				throw new IOException("Ant 빌드 실패  " + p.antFailure, e);
 			}
 			log.accept(p.name + "  Gradle Offline 빌드");
 			Path generated = work.resolve("build-gradle/libs").resolve(Paths.get(p.jar).getFileName());
@@ -381,13 +377,9 @@ final class Builds implements AutoCloseable {
 				p.gradleLog += "\n" + p.gradleFailure;
 				throw e;
 			}
-			p.result = Comparison.Compare(baseline, generated);
-			// 기존 JAR만으로는 당시 javac에 전달한 클래스패스를 확인할 수 없음
-			if (!p.existing) {
-				CheckClasspath(p, antDir);
-			}
-			// 빌드 도중 원본이나 기준 JAR이 변경된 경우 비교 결과를 적용에 사용하지 않음
-			if (!snapshot.equals(Safe.Snapshot(p.root, null)) || p.existing && !p.referenceHash.equals(p.result.left)) {
+			p.result = Comparison.Compare(jar, generated, p.charset);
+			CheckClasspath(p, antDir);
+			if (!snapshot.equals(Safe.Snapshot(p.root, null))) {
 				p.result = null;
 				throw new IOException("검증 도중 원본 변경");
 			}

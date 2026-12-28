@@ -1,7 +1,8 @@
 package com.dalae37.amazingant;
 
 import java.io.IOException;
-import java.nio.file.Path;
+import java.nio.file.*;
+import java.nio.charset.Charset;
 
 import static com.dalae37.amazingant.UnitChecks.Write;
 
@@ -33,6 +34,12 @@ final class Fixtures {
 		Write(root.resolve("src/Version.java"), "public class Version { public static void main(String[] args) {} }\n");
 		Write(root.resolve("src/demo/Helper.java"), "package demo; public class Helper {}\n");
 		Write(root.resolve("src/other.txt"), "excluded\n");
+	}
+
+	static Path Legacy(Path file, String encoding) throws IOException {
+		Files.createDirectories(file.getParent());
+		String text = "public class Legacy { public static String name = \"가나다\"; }\r\n";
+		return Files.write(file, text.getBytes(Charset.forName(encoding)));
 	}
 
 	static void Create(Path hello, Path second) throws IOException {

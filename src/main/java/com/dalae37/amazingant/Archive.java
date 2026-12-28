@@ -2,6 +2,7 @@ package com.dalae37.amazingant;
 
 import java.io.*;
 import java.nio.file.*;
+import java.nio.charset.*;
 import java.security.*;
 import java.util.*;
 import java.util.jar.*;
@@ -9,9 +10,30 @@ import java.util.zip.*;
 
 final class Archive {
 	static final class Entry {
-		String hash, version = "";
+		String hash, version = "", textHash, encoding;
 		long time;
 		int method;
+		// 독립 JAR 비교에는 빌드 설정이 없어 UTF-8을 먼저 확인하고 MS949로 재시도
+		void Source(byte[] data) {
+			Charset charset = StandardCharsets.UTF_8;
+			String text = SourceEncoding.Decode(data, charset);
+			boolean bom = data.length >= 3 && data[0] == (byte)0xef && data[1] == (byte)0xbb && data[2] == (byte)0xbf;
+			if (text == null && !bom) {
+				charset = Charset.forName("MS949");
+				text = SourceEncoding.Decode(data, charset);
+			}
+			if (text == null || text.indexOf('\0') >= 0 || !Arrays.equals(data, text.getBytes(charset))) {
+				return;
+			}
+			encoding = bom ? "UTF-8 BOM" : charset.equals(StandardCharsets.UTF_8) ? "UTF-8" : "MS949";
+			if (encoding.equals("MS949") && text.equals(SourceEncoding.Decode(data, Charset.forName("EUC-KR")))) {
+				encoding = "MS949 / EUC-KR 호환";
+			}
+			// BOM 외에는 공백, 주석, 줄바꿈을 포함해 문자 그대로 비교
+			String content = bom ? text.substring(1) : text;
+			textHash = Safe.Hex(Safe.Digest().digest(content.getBytes(StandardCharsets.UTF_8)));
+		}
+
 		public String toString() {
 			return hash + (version.isEmpty() ? "" : " (Major.Minor " + version + ")");
 		}
@@ -33,6 +55,10 @@ final class Archive {
 	}
 
 	static Archive Read(Path file, boolean library) throws IOException {
+		return Read(file, library, false);
+	}
+
+	static Archive Read(Path file, boolean library, boolean compareSources) throws IOException {
 		if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 512L * Safe.MB) {
 			throw new IOException("JAR 경로 또는 크기 확인 필요 " + file);
 		}
@@ -69,6 +95,7 @@ final class Archive {
 					throw new IOException("JAR 메타데이터 제한 초과");
 				}
 				ByteArrayOutputStream meta = pom || manifest ? new ByteArrayOutputStream() : null;
+				byte[] source = compareSources && name.endsWith(".java") && size <= SourceEncoding.LIMIT ? new byte[(int)size] : null;
 				byte[] header = new byte[8];
 				MessageDigest digest = Safe.Digest();
 				CRC32 crc = new CRC32();
@@ -84,6 +111,9 @@ final class Archive {
 						if (count < 8) {
 							System.arraycopy(buffer, 0, header, count, Math.min(8 - count, n));
 						}
+						if (source != null) {
+							System.arraycopy(buffer, 0, source, count, n);
+						}
 						count += n;
 						digest.update(buffer, 0, n);
 						crc.update(buffer, 0, n);
@@ -97,6 +127,9 @@ final class Archive {
 				}
 				Entry entry = new Entry();
 				entry.hash = Safe.Hex(digest.digest());
+				if (source != null) {
+					entry.Source(source);
+				}
 				entry.time = item.getTime();
 				entry.method = item.getMethod();
 				if (name.endsWith(".class")) {

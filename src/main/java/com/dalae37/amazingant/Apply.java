@@ -22,34 +22,64 @@ final class Apply {
 		Files.write(dir.resolve("settings.gradle"), p.settings.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
 	}
 
-	static void Run(Project p, boolean confirmed, boolean strict) {
-		Run(p, confirmed, strict, () -> {});
+	static void Run(Project p, boolean skipConfirmed, boolean strict) {
+		Run(p, skipConfirmed, strict, () -> {});
 	}
 
-	static void Run(Project p, boolean confirmed, boolean strict, Step afterFirst) {
-		Run(p, confirmed, strict, afterFirst, () -> {});
+	static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst) {
+		Run(p, skipConfirmed, strict, afterFirst, () -> {});
 	}
 
 	static void CheckSource(Project p, String snapshot) throws IOException {
-		if (!p.verifiedFingerprint.equals(snapshot)
-				|| p.existing && !p.referenceHash.equals(Safe.Hash(p.reference))) {
+		if (!p.verifiedFingerprint.equals(snapshot)) {
+			p.skipped = false;
 			p.verified = false;
 			p.verifiedFingerprint = "";
-			p.reason = "검증 후 원본 또는 기존 JAR 변경. 재분석 필요";
+			p.reason = "변환 후 원본 변경. 재분석 필요";
 			throw new IOException(p.reason);
 		}
 	}
 
-	static void Run(Project p, boolean confirmed, boolean strict, Step afterFirst, Step afterRemoval) {
+	// 원본을 덮어쓰지 않고 변환본을 완성한 후 교체. 기존 파일은 전환 완료 시까지 보관
+	private static void Convert(Project p, Path staging, Map<Path, Path> moved, Map<Path, Created> created) throws IOException {
+		for (Map.Entry<String, SourceEncoding.Change> entry : p.charset.changes.entrySet()) {
+			Safe.Check();
+			Path source = Safe.Local(p.root, entry.getKey());
+			if (!source.getParent().equals(source.getParent().toRealPath()) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+				throw new IOException("소스 경로 변경 " + source);
+			}
+			SourceEncoding.Change change = entry.getValue();
+			byte[] data = p.charset.Converted(source, change);
+			Path next = Files.copy(source, staging.resolve("converted"), LinkOption.NOFOLLOW_LINKS);
+			try {
+				Files.write(next, data, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+				if (!change.after.equals(Safe.Hash(next))) {
+					throw new IOException("소스 변환 결과 확인 실패 " + source);
+				}
+				Path original = Files.move(source, staging.resolve(String.valueOf(moved.size())));
+				moved.put(source, original);
+				if (!change.before.equals(Safe.Hash(original)) || !source.getParent().equals(source.getParent().toRealPath())) {
+					throw new IOException("적용 도중 소스 변경 " + source);
+				}
+				Files.move(next, source);
+				// Windows에서 같은 이름의 이전 파일 생성 시각을 이어받을 수 있어 이동 후 속성을 기록
+				created.put(source, new Created(source, change.after));
+			} finally {
+				Files.deleteIfExists(next);
+			}
+		}
+	}
+
+	static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst, Step afterRemoval) {
 		if ("적용 완료".equals(p.applied)) {
 			return;
 		}
-		if (!p.checked || !p.Evaluate(strict)) {
+		if (!p.checked || (!p.skipped && !p.Evaluate(strict)) || !p.Ready()) {
 			p.applied = Project.NEEDS_VERIFICATION;
 			return;
 		}
-		if (p.existing && !confirmed) {
-			p.applied = "보류 (기존 Ant JAR 확인 필요)";
+		if (p.skipped && !skipConfirmed) {
+			p.applied = "보류 (검증 없이 적용 확인 필요)";
 			return;
 		}
 		Map<Path, Created> created = new LinkedHashMap<>();
@@ -76,6 +106,7 @@ final class Apply {
 
 			// 설정 파일을 임시로 옮겨 두고 전환 중 실패하거나 취소한 경우 원래 위치로 복구
 			staging = Files.createTempDirectory(p.root.getParent(), ".AmazingAnt-settings-");
+			Convert(p, staging, moved, created);
 			for (String name : p.antFiles) {
 				Safe.Check();
 				Path source = Safe.Local(p.root, name);
@@ -99,17 +130,6 @@ final class Apply {
 			interrupted = Thread.interrupted() || e instanceof ClosedByInterruptException;
 			boolean cancelled = interrupted || e instanceof CancellationException;
 			p.applied = "적용 보류 " + (cancelled ? "작업 취소" : Safe.Error(e));
-			for (Map.Entry<Path, Path> entry : moved.entrySet()) {
-				try {
-					Path path = entry.getKey();
-					if (!path.getParent().equals(path.getParent().toRealPath())) {
-						throw new IOException("복구 경로 변경");
-					}
-					Files.move(entry.getValue(), path);
-				} catch (IOException | RuntimeException failure) {
-					p.applied += " / Ant 설정 복구 확인 필요 " + entry.getValue() + " → " + entry.getKey();
-				}
-			}
 			// 롤백 시 이번 작업에서 생성한 파일이라도 다른 작업에서 수정하거나 교체한 경우에는 유지
 			for (Map.Entry<Path, Created> entry : created.entrySet()) {
 				Path file = entry.getKey();
@@ -123,13 +143,25 @@ final class Apply {
 					p.applied += " / 롤백 확인 필요 " + Safe.Error(failure);
 				}
 			}
+			// 변환본을 먼저 제거해야 같은 경로로 기존 소스를 복구할 수 있음
+			for (Map.Entry<Path, Path> entry : moved.entrySet()) {
+				try {
+					Path path = entry.getKey();
+					if (!path.getParent().equals(path.getParent().toRealPath())) {
+						throw new IOException("복구 경로 변경");
+					}
+					Files.move(entry.getValue(), path);
+				} catch (IOException | RuntimeException failure) {
+					p.applied += " / 원본 복구 확인 필요 " + entry.getValue() + " → " + entry.getKey();
+				}
+			}
 			if (cancelled) {
 				throw new CancellationException(p.applied);
 			}
 		} finally {
 			if (staging != null) {
 				try {
-					// 복구 중 경합이 발생했다면 원본 설정이 남은 임시 폴더를 보존
+					// 복구 중 경합이 발생했다면 원본이 남은 임시 폴더를 보존
 					if (p.appliedPath != null) {
 						for (Path file : moved.values()) {
 							Files.delete(file);
@@ -149,7 +181,7 @@ final class Apply {
 	private static void CheckCreated(Map<Path, Created> created) throws IOException {
 		for (Map.Entry<Path, Created> entry : created.entrySet()) {
 			if (!entry.getValue().Unchanged(entry.getKey())) {
-				throw new IOException("생성 도중 Gradle 설정 변경 " + entry.getKey());
+				throw new IOException("생성 도중 파일 변경 " + entry.getKey());
 			}
 		}
 	}
@@ -157,17 +189,35 @@ final class Apply {
 	private static final class Created {
 		final BasicFileAttributes attributes;
 		final byte[] data;
+		final String hash;
 		boolean complete;
 
 		Created(Path file, byte[] data) throws IOException {
 			attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 			this.data = data;
+			hash = null;
+		}
+
+		// 프로젝트의 모든 변환본을 메모리에 유지하지 않도록 소스는 해시로 확인
+		Created(Path file, String hash) throws IOException {
+			attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+			data = null;
+			this.hash = hash;
 		}
 
 		boolean Unchanged(Path file) throws IOException {
+			if (!file.getParent().equals(file.getParent().toRealPath())) {
+				return false;
+			}
 			BasicFileAttributes now = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 			if (!now.isRegularFile() || !Objects.equals(attributes.fileKey(), now.fileKey())
-					|| !attributes.creationTime().equals(now.creationTime()) || now.size() > data.length
+					|| !attributes.creationTime().equals(now.creationTime())) {
+				return false;
+			}
+			if (hash != null) {
+				return hash.equals(Safe.Hash(file));
+			}
+			if (now.size() > data.length
 					|| complete && now.size() != data.length) {
 				return false;
 			}

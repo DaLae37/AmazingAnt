@@ -55,7 +55,7 @@ public final class IntegrationChecks {
 		String original = Safe.Snapshot(root, null);
 		Project p = AntAnalyzer.Analyze(root, "jar");
 		Verify(p, Options());
-		Check(!p.existing && original.equals(Safe.Snapshot(root, null)), "클래스와 소스 검증 중 원본 변경");
+		Check(!p.skipped && original.equals(Safe.Snapshot(root, null)), "클래스와 소스 검증 중 원본 변경");
 		Check(p.result.files.stream().noneMatch(line -> line.contains("Old.class")), "이전 컴파일 결과 포함");
 		for (String name : Arrays.asList("Version.class", "Version.java", "demo/Helper.class", "demo/Helper.java")) {
 			Check(p.result.files.stream().anyMatch(line -> line.contains("  " + name + "  ")), p.result.Summary());
@@ -72,7 +72,7 @@ public final class IntegrationChecks {
 				.replace("<fileset dir=\"src\">", "<fileset dir=\"src\" excludes=\"Version.java\">"));
 		Project filtered = AntAnalyzer.Analyze(root, "jar");
 		Verify(filtered, Options());
-		Check(!filtered.existing && !Files.exists(root.resolve("bin")), "원본에 컴파일 출력 폴더 생성");
+		Check(!filtered.skipped && !Files.exists(root.resolve("bin")), "원본에 컴파일 출력 폴더 생성");
 		System.out.println("mkdir 없는 Ant 빌드, 기존 bin 정리 및 원본 보존, bin 없는 프로젝트 검증 통과");
 		Apply.Run(filtered, true, false);
 		Check("적용 완료".equals(filtered.applied), filtered.ApplyDetail());
@@ -95,7 +95,7 @@ public final class IntegrationChecks {
 		try (Builds builds = new Builds(options, log::add)) {
 			for (Project p : projects) {
 				builds.Verify(p, null);
-				Check(p.verified && p.ant.equals("성공") && p.gradle.equals("성공") && !p.existing,
+				Check(p.verified && p.ant.equals("성공") && p.gradle.equals("성공") && !p.skipped,
 						p.name + "  " + p.reason + "\n" + p.antLog + "\n" + p.gradleLog);
 				System.out.println(p.name + "  " + p.ant + " / " + p.gradle + " / " + p.Status() + "  " + p.result.classpath);
 			}
@@ -160,18 +160,111 @@ public final class IntegrationChecks {
 		return work.resolve("dist/hello.jar");
 	}
 
-	private static void ApplyChecks(Project p, Path jar, Project.Options options) throws Exception {
+	private static void EncodingChecks(Path temp) throws Exception {
+		Path source = temp.resolve("혼합 소스");
+		Fixtures.SourceJar(source);
+		Path legacy = Fixtures.Legacy(source.resolve("src/Legacy.java"), "MS949");
+		UnitChecks.Write(source.resolve("src/Version.java"), "public class Version { String s = \"한글\"; }\n");
+		UnitChecks.Write(source.resolve("src/demo/Helper.java"), "\ufeffpackage demo; public class Helper {}\n");
+		Project p = AntAnalyzer.Analyze(source, "");
+		Check(p.charset.changes.size() == 2 && p.charset.changes.containsKey("src/Legacy.java")
+				&& p.charset.changes.containsKey("src/demo/Helper.java"), p.charset.Summary());
+		String hash = Safe.Hash(legacy);
+		Check(Safe.Hex(Safe.Read(legacy)).contains("b0a1"), "0xB0 재현 소스");
+		try (Builds builds = new Builds(Options(), s -> {})) {
+			builds.Verify(p, project -> false);
+			Check(!p.Ready() && p.reason.contains("미승인") && p.antLog.isEmpty() && p.gradleLog.isEmpty(), p.reason);
+			builds.Verify(p, project -> true);
+			Check(p.verified && p.encodingApproved && p.ant.equals("성공") && p.gradle.equals("성공"),
+					p.reason + "\n" + p.antLog + "\n" + p.gradleLog);
+			Check(p.fingerprint.equals(Safe.Snapshot(source, null)), "혼합 인코딩 원본 변경");
+			Check(p.result.encodings.size() == 2 && p.result.differences.isEmpty()
+					&& p.Status().equals(Comparison.ENCODING) && !p.Evaluate(true) && p.Evaluate(false), p.result.Summary());
+			Check(!p.script.contains("prepareJavaSources") && !p.script.contains("amazingAntSources")
+					&& p.script.contains("options.encoding = 'UTF-8'"), p.script);
+			Apply.Run(p, true, false);
+			Check(p.appliedPath != null && p.fingerprint.equals(Safe.Snapshot(p.backupPath, null)), p.ApplyDetail());
+			builds.Run(false, source, p);
+		}
+		Path jar = source.resolve("build-gradle/libs/app.jar");
+		byte[] original = Safe.Read(p.backupPath.resolve("src/Legacy.java"));
+		byte[] converted = new String(original, "MS949").getBytes(StandardCharsets.UTF_8);
+		Check(hash.equals(Safe.Hash(p.backupPath.resolve("src/Legacy.java"))) && !hash.equals(Safe.Hash(legacy))
+				&& Arrays.equals(converted, Safe.Read(legacy)) && Safe.Hash(legacy).equals(Archive.Read(jar, false).files.get("Legacy.java").hash)
+				&& !Files.exists(source.resolve("build-gradle/tmp/amazingAntSources")), "MS949 원본 백업 및 Gradle 프로젝트와 JAR의 UTF-8 소스");
+		Check(!new String(Safe.Read(source.resolve("src/demo/Helper.java")), StandardCharsets.UTF_8).startsWith("\ufeff")
+				&& Safe.Hash(source.resolve("src/Version.java")).equals(Safe.Hash(p.backupPath.resolve("src/Version.java"))),
+				"BOM 제거 및 기존 UTF-8 유지");
+		for (String type : Arrays.asList("json", "csv")) {
+			Path report = temp.resolve("encoding." + type);
+			Report.Save(report, Collections.singletonList(p));
+			String contents = new String(Safe.Read(report), StandardCharsets.UTF_8);
+			Check(contents.contains("JAR 소스 인코딩 차이") && contents.contains("변환한 소스")
+					&& contents.contains("src/Legacy.java") && contents.contains("MS949"), contents);
+		}
+		try (java.net.URLClassLoader loader = new java.net.URLClassLoader(new java.net.URL[]{jar.toUri().toURL()}, null)) {
+			Check("가나다".equals(loader.loadClass("Legacy").getField("name").get(null)), "컴파일한 한글 문자열 확인");
+		}
+		System.out.println("MS949(0xB0)·BOM 원본 백업, UTF-8 변환, JAR 인코딩 차이 2건, 적용 후 Gradle 빌드와 한글 문자열 확인 통과");
+
+		Path single = temp.resolve("설정 변경");
+		Fixtures.Create(single, temp.resolve("unused"));
+		Path file = single.resolve("src/demo/Hello.java");
+		String text = new String(Safe.Read(file), StandardCharsets.UTF_8);
+		Files.write(file, text.getBytes(java.nio.charset.Charset.forName("MS949")));
+		for (String encoding : Arrays.asList("MS949", "EUC-KR")) {
+			Project changed = AntAnalyzer.Analyze(single, "", Collections.singletonMap(SourceEncoding.Key(single), encoding));
+			Check(changed.encoding.equals("UTF-8") && changed.charset.changes.isEmpty()
+					&& changed.script.contains("options.encoding = '" + encoding + "'"), changed.charset.Summary());
+			Verify(changed, Options());
+			Check(changed.antLog.contains(encoding) && changed.fingerprint.equals(Safe.Snapshot(single, null)), changed.antLog);
+		}
+		System.out.println("import XML의 UTF-8 선언에 MS949 및 EUC-KR 지정, 실제 Ant 및 Gradle 빌드·비교 통과");
+	}
+
+	private static void SkipChecks(Path root) throws Exception {
+		Fixtures.SourceJar(root);
+		Fixtures.Legacy(root.resolve("src/Legacy.java"), "MS949");
+		String text = "public class Version { String name = \"가\"; }\r\n";
+		Path version = UnitChecks.Write(root.resolve("src/Version.java"), text);
+		Project p = AntAnalyzer.Analyze(root, "", Collections.singletonMap(SourceEncoding.Key(root), "MS949"));
+		Project.Options options = new Project.Options();
+		options.jdk = options.ant = options.gradle = "missing";
+		options.mode = Project.Mode.SKIP;
+		options.strict = true;
+		try (Builds builds = new Builds(options, s -> { throw new AssertionError(s); })) {
+			builds.Verify(p, null);
+			Check(!p.Ready() && !p.encodingApproved, "검증 생략 시에도 변환 확인 필수");
+		}
+		try (Builds builds = new Builds(options, s -> {})) {
+			builds.Verify(p, q -> true);
+			Check(p.Ready() && p.skipped && !p.verified && !p.Evaluate(false) && p.result == null
+					&& p.antLog.isEmpty() && p.gradleLog.isEmpty() && p.Status().equals("검증 안 함"), p.reason);
+			Apply.Run(p, false, false);
+			Check(p.applied.contains("확인 필요") && !Files.exists(root.resolve("build.gradle")), p.applied);
+			Path file = UnitChecks.Write(root.resolve("changed"), "changed");
+			Apply.Run(p, true, false);
+			Check(!p.Ready() && p.applied.contains("변경") && !Files.exists(root.resolve("build.gradle")), p.applied);
+			Files.delete(file);
+			builds.Verify(p, q -> true);
+			Apply.Run(p, true, true);
+			Check(p.appliedPath != null && !p.verified && p.skipped && p.fingerprint.equals(Safe.Snapshot(p.backupPath, null)), p.ApplyDetail());
+		}
+		try (Builds builds = new Builds(Options(), s -> {})) {
+			builds.Run(false, root, p);
+		}
+		Check(Files.exists(root.resolve("build-gradle/libs/app.jar")) && Arrays.equals(Safe.Read(version), text.getBytes("MS949"))
+				&& Arrays.equals(Safe.Read(p.backupPath.resolve("src/Version.java")), text.getBytes(StandardCharsets.UTF_8)),
+				"검증 생략 후 MS949 소스 변환과 실제 Gradle 빌드");
+		System.out.println("빌드 도구 없이 검증 생략, 승인 및 변경 감지, 백업 후 적용 및 실제 Gradle 빌드 통과");
+	}
+
+	private static void ApplyChecks(Project p, Project.Options options) throws Exception {
 		Path build = p.root.resolve("build.gradle"), settings = p.root.resolve("settings.gradle");
-		options.mode = Project.Mode.EXISTING;
-		Workflow.Reference(p, jar, "직접 지정");
 		Verify(p, options);
-		Check(p.existing && p.antLog.isEmpty(), "기존 JAR 표시");
-		Apply.Run(p, false, false);
-		Check(!Files.exists(build) && p.applied.contains("확인 필요"), p.applied);
 		Apply.Run(p, true, true);
 		Check(!Files.exists(build) && !p.verified && p.strict, "엄격 검증 적용 차단");
-		Apply.Run(p, false, false);
-		Check(!Files.exists(build) && p.verified && !p.strict && p.applied.contains("확인 필요"), "일반 검증 전환 후 기존 JAR 확인");
+		Check(p.Evaluate(false) && p.verified && !p.strict, "일반 검증 전환");
 		Apply.Run(p, true, false, () -> UnitChecks.Write(settings, "경합 파일"));
 		Check(!Files.exists(build) && new String(Safe.Read(settings), StandardCharsets.UTF_8).equals("경합 파일"), "롤백");
 		Apply.Run(p, true, false);
@@ -180,21 +273,17 @@ public final class IntegrationChecks {
 		Apply.Run(p, true, false, () -> UnitChecks.Write(build, "동시 수정 보존"));
 		Check(!Files.exists(settings) && new String(Safe.Read(build), StandardCharsets.UTF_8).equals("동시 수정 보존"), "동시 수정 덮어쓰기");
 		Files.delete(build);
-		options.mode = Project.Mode.BUILD;
 		String target = p.target;
-		if (BundledTools.INCLUDED) {
-			p.target = "missing-ant-target";
-		} else {
-			options.ant = p.root.resolve("missing-ant").toString();
-		}
-		Verify(p, options);
+		p.target = "missing-ant-target";
+		new Builds(options, s -> {}).Verify(p);
+		Check(!p.verified && p.ant.equals("실패") && p.gradle.equals("대기") && p.result == null && !p.Ready(), p.reason);
 		p.target = target;
-		Check(p.existing && p.ant.contains("실패") && p.verified, "Ant 실패 후 대체");
+		Verify(p, options);
 		Apply.Run(p, true, false);
 		Check(p.applied.equals("적용 완료") && Files.isRegularFile(settings) && Files.isRegularFile(build), p.applied);
 		Check(!Files.exists(p.root.resolve("gradlew")) && !Files.exists(p.root.resolve("build.xml"))
 				&& p.fingerprint.equals(Safe.Snapshot(p.backupPath, null)), "Wrapper 또는 Ant 백업");
-		System.out.println("기존 JAR 확인, 엄격 검증, 경합 롤백, 덮어쓰기 차단, Ant 실패 대체 및 적용 통과");
+		System.out.println("엄격 검증, 경합 롤백, 덮어쓰기 차단, Ant 실패 후 중단 및 재검증 후 적용 통과");
 	}
 
 	private static void ProcessChecks(Path temp) throws Exception {
@@ -241,6 +330,8 @@ public final class IntegrationChecks {
 		Distribution();
 		Path temp = Files.createTempDirectory("AmazingAnt-test-").toRealPath();
 		try {
+			EncodingChecks(temp);
+			SkipChecks(temp.resolve("검증 생략"));
 			ProcessChecks(temp);
 			JarInputs(temp.resolve("소스 포함"));
 			Path batch = temp.resolve("일괄 전환");
@@ -263,16 +354,16 @@ public final class IntegrationChecks {
 			Dependencies(hello, temp.resolve("library"));
 			UnitChecks.Write(hello.resolve(".git/HEAD"), "검증 전");
 			String original = Safe.Snapshot(batch, null);
-			List<Project> projects = Workflow.Analyze(batch, "", null, System.out::println);
+			List<Project> projects = Workflow.Analyze(batch, "", System.out::println);
 			Check(projects.size() == 2, projects.size());
 			Batch(projects);
 			Check(original.equals(Safe.Snapshot(batch, null)), "검증 중 원본 변경");
-			Path checks = temp.resolve("기존 JAR 전환");
+			Path checks = temp.resolve("전환 확인");
 			Safe.Snapshot(batch, checks);
 			BackupChecks(batch, projects);
 			Check(new String(Safe.Read(hello.resolve(".git/HEAD")), StandardCharsets.UTF_8).equals("검증 전"), "메타데이터 변경");
 			hello = checks.resolve("hello");
-			projects = Workflow.Analyze(checks, "", null, System.out::println);
+			projects = Workflow.Analyze(checks, "", System.out::println);
 			Project first = projects.get(0), second = projects.get(1);
 			Verify(second, options);
 			Check(first.classpath.size() == 2 && first.libraries.size() == 3 && first.script.contains("implementation files("), first.Summary());
@@ -287,9 +378,9 @@ public final class IntegrationChecks {
 			Apply.Run(second, true, false);
 			Check(!Files.exists(second.root.resolve("build.gradle")), "원본 변경 후 재검증 없이 적용 차단");
 			Check(original.equals(Safe.Snapshot(checks, null)), "실패 프로젝트 변경");
-			ApplyChecks(first, baseline, options);
-			options.mode = Project.Mode.EXISTING;
-			Workflow.Reference(second, baseline, "직접 지정");
+			ApplyChecks(first, options);
+			// Gradle의 클래스 제외로 실제 JAR 불일치를 발생시켜 적용 차단 확인
+			second.script += "\njar { exclude '**/*.class' }\n";
 			new Builds(options, s -> {}).Verify(second);
 			Check(!second.verified && second.result != null && second.Status().contains("클래스 불일치"), second.reason);
 			Check(!second.Evaluate(true) && !second.Evaluate(false) && second.reason.contains("클래스 불일치"),

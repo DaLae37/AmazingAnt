@@ -45,6 +45,10 @@ final class AntAnalyzer {
 	}
 
 	static Project Analyze(Path root, String target) throws IOException {
+		return Analyze(root, target, Collections.emptyMap());
+	}
+
+	static Project Analyze(Path root, String target, Map<String, String> encodings) throws IOException {
 		Project p = new Project(root.toRealPath());
 		p.target = target.trim();
 		AntAnalyzer analyzer = new AntAnalyzer(p);
@@ -54,6 +58,7 @@ final class AntAnalyzer {
 			analyzer.Parse("build.xml", "", false, 0);
 			analyzer.Target(p.target);
 			analyzer.Finish();
+			p.charset = SourceEncoding.Scan(p, encodings.getOrDefault(SourceEncoding.Key(p.root), ""));
 		} catch (IOException | IllegalArgumentException e) {
 			p.review.add(Safe.Error(e));
 		}
@@ -62,7 +67,7 @@ final class AntAnalyzer {
 		} catch (IOException | IllegalArgumentException e) {
 			p.review.add(Safe.Error(e));
 		}
-		if (p.review.isEmpty()) {
+		if (p.Analyzed()) {
 			GradleGenerator.Generate(p);
 		}
 		return p;
@@ -149,6 +154,7 @@ final class AntAnalyzer {
 		}
 		Path xml = Safe.Local(project.root, file);
 		Element doc = Safe.Xml(Safe.Read(xml));
+		doc.setUserData("file", file, null);
 		if (!doc.getTagName().equals("project")) {
 			throw new IOException("Ant project 요소 없음");
 		}
@@ -347,7 +353,7 @@ final class AntAnalyzer {
 		return files;
 	}
 
-	private static boolean Match(List<String> patterns, String path) {
+	static boolean Match(List<String> patterns, String path) {
 		for (String glob : patterns) {
 			StringBuilder regex = new StringBuilder();
 			for (int i = 0; i < glob.length(); i++) {
@@ -439,6 +445,16 @@ final class AntAnalyzer {
 		Allow(e, "srcdir destdir encoding source target release debug debuglevel deprecation nowarn includeantruntime fork classpath classpathref includes excludes");
 		project.classes = PathAttr(e, "destdir");
 		project.encoding = Attr(e, "encoding");
+		// import한 XML에 다른 Target의 javac가 있어도 선택한 작업만 변경
+		Element doc = e.getOwnerDocument().getDocumentElement();
+		project.compileFile = (String)doc.getUserData("file");
+		NodeList tasks = doc.getElementsByTagName("javac");
+		for (int i = 0; i < tasks.getLength(); i++) {
+			if (tasks.item(i) == e) {
+				project.compileIndex = i;
+				break;
+			}
+		}
 		project.source = Attr(e, "source");
 		project.level = Attr(e, "target");
 		project.release = Attr(e, "release");
@@ -581,6 +597,7 @@ final class AntAnalyzer {
 		}
 		for (Project.Files source : project.sources) {
 			if (!Files.isDirectory(Safe.Local(project.root, source.dir)) || source.dir.equals(".")
+					|| Paths.get(source.dir).startsWith("build-gradle")
 					|| Paths.get(source.dir).startsWith(project.classes) || Paths.get(project.classes).startsWith(source.dir)) {
 				throw new IOException("소스 디렉터리 누락 또는 출력 경로 중첩 " + source.dir);
 			}

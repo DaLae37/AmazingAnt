@@ -198,11 +198,11 @@ final class Safe {
 				return FileVisitResult.CONTINUE;
 			}
 		});
-		// 전환 중에는 새 Gradle 파일을 제외하고 임시로 옮긴 설정을 원래 경로에 대입하여 비교
+		// 전환 중에는 새 Gradle 설정과 변환본을 제외하고 임시로 옮긴 원본을 대입하여 비교
 		for (Map.Entry<Path, Path> entry : moved.entrySet()) {
 			String name = root.relativize(entry.getKey()).toString();
 			if (entries.put(name, Hash(entry.getValue())) != null) {
-				throw new IOException("전환 중 Ant 설정이 다시 생성됨 " + name);
+				throw new IOException("전환 중 파일이 다시 생성됨 " + name);
 			}
 		}
 		MessageDigest hash = Digest();

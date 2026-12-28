@@ -99,6 +99,38 @@ public final class UnitChecks {
 		Reject(() -> Archive.Read(Jar(b, Collections.singletonMap("META-INF/MANIFEST.MF", new byte[3 * Safe.MB]), false), false));
 	}
 
+	private static void SourceJars(Path root) throws Exception {
+		String file = "demo/Legacy.java";
+		String text = "class Legacy { String name = \"가나다\"; }\r\n";
+		Path a = Jar(root.resolve("legacy.jar"), Collections.singletonMap(file, text.getBytes("MS949")), false);
+		Path b = Jar(root.resolve("utf8.jar"), Collections.singletonMap(file, Bytes(text)), false);
+		Comparison.Result same = Comparison.Compare(a, b);
+		Check(same.Success(false) && !same.Success(true) && same.Status().equals(Comparison.ENCODING)
+				&& same.encodings.size() == 1 && same.differences.isEmpty() && same.Summary().contains(file), same.Summary());
+		Check(Comparison.Compare(b, a).Success(false), "역방향 소스 비교");
+		Check(!Comparison.Compare(a, b, new SourceEncoding("UTF-8", "")).Success(false), "승인하지 않은 인코딩 차이");
+		Path bom = Jar(root.resolve("bom.jar"), Collections.singletonMap(file, Bytes("\ufeff" + text)), false);
+		Check(Comparison.Compare(bom, b).Status().equals(Comparison.ENCODING), "UTF-8 BOM 구분");
+		for (String edit : Arrays.asList(text.replace("가나다", "가나바"), text.replace("\r\n", "\n"), text + " ", text + "// comment")) {
+			Comparison.Result diff = Comparison.Compare(a, Jar(b, Collections.singletonMap(file, Bytes(edit)), false));
+			Check(!diff.Success(false) && diff.Status().contains("소스 불일치") && diff.encodings.isEmpty()
+					&& diff.differences.get(0).contains("내용 변경"), diff.Summary());
+		}
+		Comparison.Result broken = Comparison.Compare(a, Jar(b, Collections.singletonMap(file, new byte[]{(byte)0xb0}), false));
+		Check(!broken.Success(false) && broken.Summary().contains("인코딩 판별 불가"), broken.Summary());
+		Path other = Jar(root.resolve("other.jar"), Collections.singletonMap("demo/Other.java", Bytes(text)), false);
+		Comparison.Result missing = Comparison.Compare(a, other);
+		Check(!missing.Success(false) && missing.Summary().contains("누락") && missing.Summary().contains("추가"), missing.Summary());
+		Map<String, byte[]> files = new HashMap<>();
+		files.put(file, text.getBytes("MS949"));
+		files.put("readme.txt", text.getBytes("MS949"));
+		Jar(a, files, false);
+		files.replaceAll((name, data) -> Bytes(text));
+		Comparison.Result mixed = Comparison.Compare(a, Jar(b, files, false));
+		Check(!mixed.Success(false) && mixed.Status().equals("리소스 불일치") && mixed.encodings.size() == 1, mixed.Summary());
+		count += 11;
+	}
+
 	private static void Projects(Path root) throws Exception {
 		Path a = root.resolve("가"), b = root.resolve("나");
 		Fixtures.Create(a, b);
@@ -110,26 +142,14 @@ public final class UnitChecks {
 		Jar(b.resolve("lib/pom.jar"), Collections.singletonMap("pom.xml",
 				Bytes("<project><groupId>x</groupId><artifactId>pom</artifactId><version>9</version></project>")), false);
 		Write(b.resolve("lib/bad.jar"), "wrong");
-		Path dir = root.resolve("existing");
-		Library(dir.resolve("hello.jar"), "1.0");
-		Library(dir.resolve("x/hello.jar"), "1.0");
-		Library(dir.resolve("second.jar"), "1.0");
-		List<Project> list = Workflow.Analyze(root, "", dir, s -> {});
+		List<Project> list = Workflow.Analyze(root, "", s -> {});
 		Check(list.size() == 2, list.size());
 		Project hello = list.get(0), second = list.get(1);
 		Check(hello.script.contains("options.debug = true") && hello.script.contains("exclude 'private*'")
 				&& hello.script.contains("demo.Hello") && second.script.contains("options.release"), hello.Summary());
-		Check(hello.reference == null && second.reference != null && hello.mapping.contains("중복"), hello.mapping);
 		Check(hello.conflicts.toString().contains("중복 JAR") && hello.conflicts.toString().contains("프로젝트 간 버전 차이")
 				&& second.conflicts.toString().contains("손상"), hello.conflicts);
 		Check(second.libraries.toString().contains("x:pom:9") && second.libraries.toString().contains("파일명 추정"), second.libraries);
-		Project duplicate = new Project(a);
-		duplicate.jar = second.jar;
-		Workflow.MapReferences(Arrays.asList(second, duplicate), dir);
-		Check(second.reference == null && duplicate.reference == null, "같은 이름의 프로젝트 임의 연결");
-		count++;
-		Workflow.Reference(hello, dir.resolve("hello.jar"), "직접 지정");
-		Check(hello.reference != null, hello.mapping);
 		second.name = "=SUM(1,2)";
 		second.notes.add("password=privateValue");
 		Path csv = root.resolve("보고서.csv"), json = root.resolve("보고서.json");
@@ -139,6 +159,7 @@ public final class UnitChecks {
 		String jsonText = new String(Safe.Read(json), StandardCharsets.UTF_8);
 		Check(csvText.startsWith("\ufeff") && csvText.contains("'=SUM") && !csvText.contains("privateValue")
 				&& jsonText.contains("\"라이브러리\":[{") && !jsonText.contains("privateValue"), "보고서 오류");
+		Check(jsonText.contains("컴파일 인코딩") && !jsonText.contains("기존 Ant JAR") && csvText.contains("검증 생략"), "보고서 인코딩 및 검증 상태");
 		Reject(() -> Report.Save(csv, list));
 		count += 6;
 	}
@@ -160,6 +181,47 @@ public final class UnitChecks {
 		Project missing = AntAnalyzer.Analyze(root, "jar");
 		Check(missing.review.contains("JAR에 javac 출력 디렉터리 없음") && missing.script.isEmpty(), missing.Summary());
 		count += 5;
+	}
+
+	private static void Encodings(Path root) throws Exception {
+		Fixtures.SourceJar(root);
+		Path xml = root.resolve("build.xml");
+		String text = new String(Safe.Read(xml), StandardCharsets.UTF_8);
+		Write(xml, text.replace("<javac ", "<javac excludes='skip/**' "));
+		Path ignored = Write(root.resolve("src/skip/Ignored.java"), "");
+		Files.write(ignored, new byte[]{(byte)0xff});
+		Fixtures.Legacy(root.resolve("src/Legacy.java"), "MS949");
+		Path version = Write(root.resolve("src/Version.java"), "public class Version { String test = \"가\"; }");
+		Project p = AntAnalyzer.Analyze(root, "");
+		Check(p.Analyzed() && p.charset.changes.size() == 1 && p.charset.Summary().contains("MS949 / EUC-KR 호환")
+				&& !p.charset.Summary().contains("Ignored"), p.charset.Summary());
+		Check(!p.script.contains("prepareJavaSources") && !p.script.contains("src/Legacy.java")
+				&& p.script.contains("options.encoding = 'UTF-8'"), p.script);
+		Reject(() -> p.charset.PrepareAnt(p, p.root));
+		SourceEncoding korean = SourceEncoding.Scan(p, "MS949");
+		Check(korean.changes.size() == 1 && korean.changes.get("src/Version.java").from.equals("UTF-8"), korean.Summary());
+		Write(version, "class Version { String test = \"문자\"; }");
+		Check(SourceEncoding.Scan(p, "MS949").Summary().contains("여러 인코딩"), "동시에 해석 가능한 파일 표시");
+		Write(version, "class Version { String test = \"😀\"; }");
+		SourceEncoding lossy = SourceEncoding.Scan(p, "EUC-KR");
+		Check(lossy.errors.size() == 1 && lossy.Summary().contains("문자 손실"), lossy.Summary());
+		Files.write(version, new byte[]{(byte)0xff});
+		Project unknown = AntAnalyzer.Analyze(root, "");
+		Check(!unknown.Analyzed() && unknown.script.isEmpty() && unknown.charset.Summary().contains("판별 불가"), unknown.charset.Summary());
+		Project.Options options = new Project.Options();
+		options.mode = Project.Mode.SKIP;
+		new Builds(options, m -> {}).Verify(unknown);
+		Check(!unknown.Ready() && !unknown.skipped, "판별 불가 소스 검증 생략 차단");
+		Write(version, "class Version {}");
+		Write(xml, text.replace("encoding=\"UTF-8\"", "excludes='skip/**'"));
+		Project defaultCharset = AntAnalyzer.Analyze(root, "");
+		Check(defaultCharset.encoding.isEmpty() && defaultCharset.charset.target.equals("UTF-8")
+				&& defaultCharset.script.contains("options.encoding = 'UTF-8'"), defaultCharset.Summary());
+		Write(xml, text.replace("encoding=\"UTF-8\"", "encoding='not-supported' excludes='skip/**'"));
+		Check(!AntAnalyzer.Analyze(root, "").Analyzed(), "미지원 인코딩 차단");
+		Project changed = AntAnalyzer.Analyze(root, "", Collections.singletonMap(SourceEncoding.Key(root), "MS949"));
+		Check(changed.Analyzed() && changed.charset.changes.isEmpty() && changed.script.contains("options.encoding = 'MS949'"), changed.Summary());
+		count += 10;
 	}
 
 	private static void Safety(Path root) throws Exception {
@@ -230,15 +292,7 @@ public final class UnitChecks {
 		p.checked = true;
 		Apply.Run(p, true, true);
 		Check(!Files.exists(backup) && !p.verified, "엄격 검증 실패 시 전환 차단");
-		p.existing = true;
-		p.reference = Write(root.resolve("baseline.jar"), "a");
-		p.referenceHash = Safe.Hash(p.reference);
-		Apply.Run(p, false, false);
-		Check(!Files.exists(backup) && p.applied.contains("확인 필요"), "기존 JAR 미확인 전환 차단");
-		Write(p.reference, "b");
-		Apply.Run(p, true, false);
-		Check(!Files.exists(backup) && !p.verified && p.applied.contains("변경") && original.equals(Safe.Snapshot(source, null)), "기준 JAR 변경 감지");
-		count += 6;
+		count += 4;
 
 		Path keep = Write(backup.resolve("keep.txt"), "이전 백업");
 		Write(backup.resolve("build.xml"), "이전 Ant 설정");
@@ -318,6 +372,46 @@ public final class UnitChecks {
 		count += 7;
 	}
 
+	private static void SourceRollback(Path root) throws Exception {
+		Path source = root.resolve("example");
+		Fixtures.SourceJar(source);
+		Path first = Fixtures.Legacy(source.resolve("src/Legacy.java"), "MS949");
+		Path other = Write(source.resolve("src/demo/Helper.java"), "\ufeffpackage demo; public class Helper {}\r\n");
+		Project p = AntAnalyzer.Analyze(source, "jar");
+		Project.Options options = new Project.Options();
+		options.mode = Project.Mode.SKIP;
+		try (Builds builds = new Builds(options, line -> {})) {
+			builds.Verify(p, project -> true);
+		}
+		Check(p.Ready() && p.charset.changes.size() == 2, p.reason);
+		String original = p.fingerprint;
+		String hash = Safe.Hash(first);
+		Apply.Run(p, true, false, () -> {}, () -> {
+			Check(!hash.equals(Safe.Hash(first)) && !new String(Safe.Read(other), StandardCharsets.UTF_8).startsWith("\ufeff"),
+					"두 소스 교체 후 오류 재현");
+			throw new IOException("소스 교체 후 실패");
+		});
+		Check(p.applied.contains("소스 교체 후 실패") && original.equals(Safe.Snapshot(source, null))
+				&& original.equals(Safe.Snapshot(root.resolve("example_ant"), null)), p.ApplyDetail());
+		try {
+			Apply.Run(p, true, false, () -> {}, () -> Thread.currentThread().interrupt());
+			throw new AssertionError("소스 변경 후 취소 누락");
+		} catch (java.util.concurrent.CancellationException expected) {
+			Check(Thread.interrupted(), "취소 신호 복원");
+		}
+		Check(original.equals(Safe.Snapshot(source, null)) && original.equals(Safe.Snapshot(root.resolve("example_ant_1"), null)),
+				"취소 후 소스 및 설정 복구");
+		// 두 번째 파일이 적용 도중 바뀌면 첫 번째 파일은 복원하고 외부 편집은 보존
+		Apply.Run(p, true, false, () -> Write(other, "concurrent"));
+		Check(p.applied.contains("변경") && hash.equals(Safe.Hash(first)) && Arrays.equals(Safe.Read(other), Bytes("concurrent"))
+				&& Files.exists(source.resolve("build.xml")) && !Files.exists(source.resolve("build.gradle"))
+				&& !Files.exists(source.resolve("settings.gradle")), p.ApplyDetail());
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(root, ".AmazingAnt-*")) {
+			Check(!files.iterator().hasNext(), "롤백 임시 파일 정리");
+		}
+		count += 7;
+	}
+
 	private static void SharedChecks(Path root) throws Exception {
 		Fixtures.Create(root);
 		Path source = root.resolve("hello"), xml = source.resolve("build.xml");
@@ -344,10 +438,11 @@ public final class UnitChecks {
 		options.ant = "C:\\빌드 도구\\ant";
 		options.gradle = "C:\\빌드 도구\\gradle";
 		options.target = "한글=빌드";
-		options.mode = Project.Mode.EXISTING;
+		options.mode = Project.Mode.SKIP;
 		options.strict = true;
 		options.timeout = 90;
-		settings.Save(options, root, "프로젝트");
+		options.encodings.put(SourceEncoding.Key(root), "MS949");
+		settings.Save(options, "프로젝트");
 		UserSettings saved = new UserSettings(file);
 		Project.Options copy = new Project.Options();
 		saved.Load(copy);
@@ -355,14 +450,14 @@ public final class UnitChecks {
 				&& copy.gradle.equals(BundledTools.INCLUDED ? "" : options.gradle)
 				&& copy.target.equals(options.target) && copy.mode == options.mode && copy.timeout == 90
 				&& copy.strict
-				&& saved.Reference().equals(root) && saved.ProjectFolder().equals("프로젝트"), "한글 및 경로 설정 복원");
+				&& copy.encodings.equals(options.encodings) && saved.ProjectFolder().equals("프로젝트"), "한글 및 경로 설정 복원");
 		String stored = new String(Safe.Read(file), StandardCharsets.UTF_8);
 		Check(!stored.contains("bundled=") && (!BundledTools.INCLUDED ||
 				stored.contains("ant=기존 Ant") && stored.contains("gradle=기존 Gradle")), "공통 설정에 비내장판 경로 유지");
 		Check(!stored.contains("nanum=") && !stored.contains("fontSize="), "이전 글꼴 설정 저장 제외");
-		saved.Save(copy, null, "");
+		Write(file, "mode=EXISTING\nreference=old\n");
 		settings.Load(options);
-		Check(settings.Reference() == null && settings.ProjectFolder().isEmpty(), "기존 JAR 연결 해제 저장");
+		Check(options.mode == Project.Mode.BUILD && options.encodings.isEmpty(), "이전 검증 설정에서 검증 생략 방지");
 		Write(file, "timeout=0\nmode=INVALID\nbundled=invalid\n");
 		Project.Options defaults = new Project.Options();
 		settings.Load(defaults);
@@ -408,8 +503,11 @@ public final class UnitChecks {
 		Path temp = Files.createTempDirectory("AmazingAnt-unit-").toRealPath();
 		try {
 			Compare(temp.resolve("files"));
+			SourceJars(temp.resolve("source-jars"));
+			SourceRollback(temp.resolve("source-rollback"));
 			Projects(temp.resolve("projects"));
 			JarInputs(temp.resolve("jar-inputs"));
+			Encodings(temp.resolve("encoding"));
 			Safety(temp.resolve("safety"));
 			BackupChecks(temp.resolve("backup"));
 			RollbackChecks(temp.resolve("rollback"));
