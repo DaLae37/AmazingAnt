@@ -51,15 +51,19 @@ public final class IntegrationChecks {
 	private static void JarInputs(Path root) throws Exception {
 		Fixtures.SourceJar(root);
 		// 원본 bin에 남아 있는 파일은 새로 컴파일한 결과에 포함되면 안 됨
-		UnitChecks.Write(root.resolve("bin/Old.class"), "old");
+		Path old = UnitChecks.Write(root.resolve("bin/Old.class"), "old");
 		String original = Safe.Snapshot(root, null);
 		Project p = AntAnalyzer.Analyze(root, "jar");
 		Verify(p, Options());
 		Check(!p.existing && original.equals(Safe.Snapshot(root, null)), "클래스와 소스 검증 중 원본 변경");
+		Check(p.result.files.stream().noneMatch(line -> line.contains("Old.class")), "이전 컴파일 결과 포함");
 		for (String name : Arrays.asList("Version.class", "Version.java", "demo/Helper.class", "demo/Helper.java")) {
 			Check(p.result.files.stream().anyMatch(line -> line.contains("  " + name + "  ")), p.result.Summary());
 		}
 
+		// 체크아웃 직후 bin이 없는 경우에도 임시 사본에서만 출력 폴더를 생성
+		Files.delete(old);
+		Files.delete(old.getParent());
 		// 같은 패키지에서 클래스와 소스의 제외 대상이 서로 다른 경우도 확인
 		Path xml = root.resolve("build.xml");
 		String value = new String(Safe.Read(xml), StandardCharsets.UTF_8);
@@ -68,6 +72,8 @@ public final class IntegrationChecks {
 				.replace("<fileset dir=\"src\">", "<fileset dir=\"src\" excludes=\"Version.java\">"));
 		Project filtered = AntAnalyzer.Analyze(root, "jar");
 		Verify(filtered, Options());
+		Check(!filtered.existing && !Files.exists(root.resolve("bin")), "원본에 컴파일 출력 폴더 생성");
+		System.out.println("mkdir 없는 Ant 빌드, 기존 bin 정리 및 원본 보존, bin 없는 프로젝트 검증 통과");
 		Apply.Run(filtered, true, false);
 		Check("적용 완료".equals(filtered.applied), filtered.ApplyDetail());
 		try (Builds builds = new Builds(Options(), s -> {})) {

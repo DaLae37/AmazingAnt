@@ -12,10 +12,10 @@ final class Fixtures {
 	}
 
 	static void SourceJar(Path root) throws IOException {
+		// IDE에서 만든 bin을 전제로 javac 앞에 mkdir이 없는 프로젝트
 		Write(root.resolve("build.xml"), "<project name=\"source-jar\" default=\"jar\">\n"
 				+ "\t<property name=\"classes.dir\" value=\"bin\"/>\n"
 				+ "\t<target name=\"compile\">\n"
-				+ "\t\t<mkdir dir=\"${classes.dir}\"/>\n"
 				+ "\t\t<javac srcdir=\"src\" destdir=\"${classes.dir}\" encoding=\"UTF-8\" includeantruntime=\"false\"/>\n"
 				+ "\t</target>\n"
 				+ "\t<target name=\"jar\" depends=\"compile\">\n"

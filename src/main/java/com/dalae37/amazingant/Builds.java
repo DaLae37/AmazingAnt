@@ -324,11 +324,15 @@ final class Builds implements AutoCloseable {
 					throw new IOException("사본 생성 중 원본 변경");
 				}
 				Path jar = Safe.Local(antDir, p.jar);
-				// 이전 빌드의 클래스와 JAR이 남아 있으면 이번 빌드에서 누락된 파일을 확인할 수 없음
-				Safe.RemoveTree(Safe.Local(antDir, p.classes));
-				Files.deleteIfExists(jar);
+				Path classes = Safe.Local(antDir, p.classes);
 				log.accept(p.name + "  Ant 빌드");
 				try {
+					// 이전 빌드 결과는 사본에서만 지우고 mkdir 없이 javac를 호출하는 경우에도 빈 출력 폴더를 준비
+					if (Files.isDirectory(classes, LinkOption.NOFOLLOW_LINKS)) {
+						Safe.RemoveTree(classes);
+					}
+					Files.createDirectories(classes);
+					Files.deleteIfExists(jar);
 					Run(true, antDir, p);
 					if (!Files.isRegularFile(jar, LinkOption.NOFOLLOW_LINKS)) {
 						throw new IOException("Ant 결과물 누락");
