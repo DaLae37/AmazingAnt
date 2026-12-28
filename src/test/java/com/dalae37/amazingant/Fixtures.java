@@ -11,6 +11,30 @@ final class Fixtures {
 		Create(root.resolve("hello"), root.resolve("second"));
 	}
 
+	static void SourceJar(Path root) throws IOException {
+		Write(root.resolve("build.xml"), "<project name=\"source-jar\" default=\"jar\">\n"
+				+ "\t<property name=\"classes.dir\" value=\"bin\"/>\n"
+				+ "\t<target name=\"compile\">\n"
+				+ "\t\t<mkdir dir=\"${classes.dir}\"/>\n"
+				+ "\t\t<javac srcdir=\"src\" destdir=\"${classes.dir}\" encoding=\"UTF-8\" includeantruntime=\"false\"/>\n"
+				+ "\t</target>\n"
+				+ "\t<target name=\"jar\" depends=\"compile\">\n"
+				+ "\t\t<jar destfile=\"jar/app.jar\">\n"
+				+ "\t\t\t<fileset dir=\"${classes.dir}\" includes=\"**/*.class\"/>\n"
+				+ "\t\t\t<fileset dir=\"src\"><include name=\"**/*.java\"/></fileset>\n"
+				+ "\t\t\t<manifest>\n"
+				+ "\t\t\t\t<attribute name=\"Main-Class\" value=\"Version\"/>\n"
+				+ "\t\t\t\t<attribute name=\"Class-Path\" value=\"runtime.jar\"/>\n"
+				+ "\t\t\t</manifest>\n"
+				+ "\t\t</jar>\n"
+				+ "\t</target>\n"
+				+ "\t<target name=\"clean\"><delete dir=\"bin\"/></target>\n"
+				+ "</project>\n");
+		Write(root.resolve("src/Version.java"), "public class Version { public static void main(String[] args) {} }\n");
+		Write(root.resolve("src/demo/Helper.java"), "package demo; public class Helper {}\n");
+		Write(root.resolve("src/other.txt"), "excluded\n");
+	}
+
 	static void Create(Path hello, Path second) throws IOException {
 		Write(hello.resolve("build.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 				+ "<project name=\"hello\" default=\"jar\" basedir=\".\">\n"

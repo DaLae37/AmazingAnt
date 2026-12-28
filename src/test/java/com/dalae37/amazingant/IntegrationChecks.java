@@ -48,6 +48,37 @@ public final class IntegrationChecks {
 		System.out.println(full ? "Ant·Gradle 내장판" : "Ant·Gradle 비내장판");
 	}
 
+	private static void JarInputs(Path root) throws Exception {
+		Fixtures.SourceJar(root);
+		// 원본 bin에 남아 있는 파일은 새로 컴파일한 결과에 포함되면 안 됨
+		UnitChecks.Write(root.resolve("bin/Old.class"), "old");
+		String original = Safe.Snapshot(root, null);
+		Project p = AntAnalyzer.Analyze(root, "jar");
+		Verify(p, Options());
+		Check(!p.existing && original.equals(Safe.Snapshot(root, null)), "클래스와 소스 검증 중 원본 변경");
+		for (String name : Arrays.asList("Version.class", "Version.java", "demo/Helper.class", "demo/Helper.java")) {
+			Check(p.result.files.stream().anyMatch(line -> line.contains("  " + name + "  ")), p.result.Summary());
+		}
+
+		// 같은 패키지에서 클래스와 소스의 제외 대상이 서로 다른 경우도 확인
+		Path xml = root.resolve("build.xml");
+		String value = new String(Safe.Read(xml), StandardCharsets.UTF_8);
+		UnitChecks.Write(xml, value.replace("<jar destfile=\"jar/app.jar\">", "<jar destfile=\"jar/app.jar\" basedir=\"bin\" excludes=\"demo/**\">")
+				.replace("<fileset dir=\"${classes.dir}\" includes=\"**/*.class\"/>", "")
+				.replace("<fileset dir=\"src\">", "<fileset dir=\"src\" excludes=\"Version.java\">"));
+		Project filtered = AntAnalyzer.Analyze(root, "jar");
+		Verify(filtered, Options());
+		Apply.Run(filtered, true, false);
+		Check("적용 완료".equals(filtered.applied), filtered.ApplyDetail());
+		try (Builds builds = new Builds(Options(), s -> {})) {
+			builds.Run(false, root, filtered);
+		}
+		Archive jar = Archive.Read(root.resolve("build-gradle/libs/app.jar"), false);
+		Check(jar.files.keySet().equals(new HashSet<>(Arrays.asList("META-INF/MANIFEST.MF", "Version.class", "demo/Helper.java"))), jar.order);
+		Check("Version".equals(jar.manifest.get("main-class")) && "runtime.jar".equals(jar.manifest.get("class-path")), jar.manifest);
+		System.out.println("클래스와 Java 소스의 개별 포함·제외, 전환 후 빌드 및 Manifest 확인 통과");
+	}
+
 	private static void Batch(List<Project> projects) {
 		List<String> log = new ArrayList<>();
 		Project.Options options = Options();
@@ -205,6 +236,7 @@ public final class IntegrationChecks {
 		Path temp = Files.createTempDirectory("AmazingAnt-test-").toRealPath();
 		try {
 			ProcessChecks(temp);
+			JarInputs(temp.resolve("소스 포함"));
 			Path batch = temp.resolve("일괄 전환");
 			Fixtures.Create(batch);
 			Project.Options options = Options();

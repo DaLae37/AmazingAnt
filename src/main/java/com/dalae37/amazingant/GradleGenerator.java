@@ -22,8 +22,8 @@ final class GradleGenerator {
 		}
 	}
 
-	private static void From(StringBuilder out, Project.Files files) {
-		out.append("\tfrom(").append(Quote(files.dir)).append(") {\n");
+	private static void From(StringBuilder out, Project.Files files, boolean compiled) {
+		out.append("\tfrom(").append(compiled ? "sourceSets.main.output" : Quote(files.dir)).append(") {\n");
 		Patterns(out, files, "\t\t");
 		if (!files.into.isEmpty()) {
 			out.append("\t\tinto ").append(Quote(files.into)).append("\n");
@@ -33,7 +33,15 @@ final class GradleGenerator {
 
 	static void Generate(Project p) {
 		p.settings = "rootProject.name = " + Quote(p.name) + "\n";
-		StringBuilder out = new StringBuilder("plugins {\n\tid 'java'\n}\n\n");
+		boolean separate = p.contents.size() > 1 && p.contents.stream().anyMatch(f -> f.dir.equals(p.classes)
+				&& (!f.includes.isEmpty() || !f.excludes.isEmpty()));
+		StringBuilder out = new StringBuilder();
+		if (separate) {
+			// Java 플러그인보다 먼저 jar를 등록해 필터 없는 컴파일 결과가 자동으로 추가되지 않도록 처리
+			out.append("tasks.register('jar', Jar) {\n\tgroup = 'build'\n}\napply plugin: 'java'\n\n");
+		} else {
+			out.append("plugins {\n\tid 'java'\n}\n\n");
+		}
 		out.append("layout.buildDirectory = layout.projectDirectory.dir('build-gradle')\n\n");
 		out.append("sourceSets.main {\n\tjava {\n\t\tsrcDirs = [");
 		out.append(Values(p.sources.stream().map(f -> f.dir).collect(Collectors.toList()))).append("]\n");
@@ -77,7 +85,7 @@ final class GradleGenerator {
 		if (!p.resources.isEmpty()) {
 			out.append("processResources {\n");
 			for (Project.Files files : p.resources) {
-				From(out, files);
+				From(out, files, false);
 			}
 			out.append("}\n\n");
 		}
@@ -86,11 +94,12 @@ final class GradleGenerator {
 			out.append("\tentryCompression = ZipEntryCompression.STORED\n");
 		}
 		for (Project.Files files : p.contents) {
-			// Gradle의 jar 작업에 컴파일 결과가 이미 포함되므로 클래스 출력 경로는 포함 및 제외 조건만 적용
-			if (files.dir.equals(p.classes)) {
+			// 클래스 출력의 포함 및 제외 조건이 다른 fileset에 적용되지 않도록 입력별로 분리
+			boolean compiled = files.dir.equals(p.classes);
+			if (compiled && !separate) {
 				Patterns(out, files, "\t");
 			} else {
-				From(out, files);
+				From(out, files, compiled);
 			}
 		}
 		if (!p.manifest.isEmpty()) {

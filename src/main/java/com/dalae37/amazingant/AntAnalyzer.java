@@ -607,10 +607,6 @@ final class AntAnalyzer {
 				project.resources.add(set);
 			}
 		}
-		if (project.contents.size() > 1 && project.contents.stream().anyMatch(f -> f.dir.equals(project.classes)
-				&& (!f.includes.isEmpty() || !f.excludes.isEmpty()))) {
-			throw new IOException("여러 JAR 입력과 클래스별 패턴 조합 검토 필요");
-		}
 		if (project.contents.stream().noneMatch(f -> f.dir.equals(project.classes))) {
 			throw new IOException("JAR에 javac 출력 디렉터리 없음");
 		}

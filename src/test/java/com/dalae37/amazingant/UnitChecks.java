@@ -143,6 +143,25 @@ public final class UnitChecks {
 		count += 6;
 	}
 
+	private static void JarInputs(Path root) throws Exception {
+		Fixtures.SourceJar(root);
+		Project p = AntAnalyzer.Analyze(root, "jar");
+		Check(p.review.isEmpty() && p.contents.size() == 2 && p.classes.equals("bin"), p.Summary());
+		Check(p.script.contains("from(sourceSets.main.output) {\n\t\tinclude '**/*.class'")
+				&& p.script.contains("from('src') {\n\t\tinclude '**/*.java'") && !p.script.contains("from('bin')"), p.script);
+		Check(p.classpath.isEmpty() && p.script.contains("'Main-Class': 'Version'")
+				&& p.script.contains("'Class-Path': 'runtime.jar'"), p.script);
+		Path xml = root.resolve("build.xml");
+		String original = new String(Safe.Read(xml), StandardCharsets.UTF_8);
+		Write(xml, original.replace("</jar>", "</jar><jar destfile='jar/other.jar' basedir='bin'/>"));
+		Project multiple = AntAnalyzer.Analyze(root, "jar");
+		Check(multiple.review.contains("다중 JAR 검토 필요") && multiple.script.isEmpty(), multiple.Summary());
+		Write(xml, original.replace("<fileset dir=\"${classes.dir}\" includes=\"**/*.class\"/>", ""));
+		Project missing = AntAnalyzer.Analyze(root, "jar");
+		Check(missing.review.contains("JAR에 javac 출력 디렉터리 없음") && missing.script.isEmpty(), missing.Summary());
+		count += 5;
+	}
+
 	private static void Safety(Path root) throws Exception {
 		Files.createDirectories(root.resolve("src"));
 		Path xml = root.resolve("build.xml");
@@ -390,6 +409,7 @@ public final class UnitChecks {
 		try {
 			Compare(temp.resolve("files"));
 			Projects(temp.resolve("projects"));
+			JarInputs(temp.resolve("jar-inputs"));
 			Safety(temp.resolve("safety"));
 			BackupChecks(temp.resolve("backup"));
 			RollbackChecks(temp.resolve("rollback"));
