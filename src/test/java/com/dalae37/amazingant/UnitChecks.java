@@ -372,6 +372,171 @@ public final class UnitChecks {
 		count += 7;
 	}
 
+	private static void EclipseSettings(Path root) throws Exception {
+		Path source = root.resolve("example"), settings = source.resolve(".settings");
+		Fixtures.SourceJar(source);
+		Write(source.resolve(".classpath"), "<classpath/>");
+		Write(source.resolve(".project"), "<projectDescription/>");
+		Path prefs = Write(settings.resolve("team/compiler.prefs"), "encoding=UTF-8\n");
+		Files.createDirectory(settings.resolve("empty"));
+		Write(source.resolve(".settings.bak/keep"), "keep");
+		Write(source.resolve(".idea/misc.xml"), "keep");
+		String original = Safe.Snapshot(source, null);
+		Project p = Verified(source);
+		Check(p.eclipseFiles.equals(new LinkedHashSet<>(Arrays.asList(".classpath", ".project", ".settings"))), p.eclipseFiles);
+		Reject(() -> Apply.Write(source, p));
+		Path copy = root.resolve("copy");
+		Safe.Snapshot(source, copy);
+		Apply.Write(copy, p);
+		Check(p.eclipseFiles.stream().noneMatch(name -> Files.exists(copy.resolve(name))) && original.equals(Safe.Snapshot(source, null)),
+				"검증용 Gradle 사본에서만 Eclipse 설정 제거");
+		Apply.Run(p, true, false, () -> {}, () -> {
+			if (Files.notExists(settings)) {
+				throw new IOException("Eclipse 설정 이동 후 실패");
+			}
+		});
+		Check(p.applied.contains("설정 이동 후 실패") && original.equals(Safe.Snapshot(source, null))
+				&& original.equals(Safe.Snapshot(p.backupPath, null)), p.ApplyDetail());
+		try {
+			Apply.Run(p, true, false, () -> {}, () -> {
+				if (Files.notExists(settings)) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			throw new AssertionError("Eclipse 설정 제거 후 취소 누락");
+		} catch (java.util.concurrent.CancellationException expected) {
+			Check(Thread.interrupted(), "Eclipse 설정 복구 후 취소 신호 복원");
+		}
+		Check(original.equals(Safe.Snapshot(source, null)) && Files.isDirectory(settings.resolve("empty")), "설정과 빈 폴더 복원");
+		// 백업 후 IDE가 설정을 다시 저장한 경우 사용자 변경을 덮어쓰지 않고 전환 보류
+		Apply.Run(p, true, false, () -> Write(prefs, "changed"));
+		Check(!p.Ready() && Arrays.equals(Safe.Read(prefs), Bytes("changed")) && original.equals(Safe.Snapshot(p.backupPath, null))
+				&& Files.exists(source.resolve("build.xml")) && !Files.exists(source.resolve("build.gradle")), p.ApplyDetail());
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(root, ".AmazingAnt-*")) {
+			Check(!files.iterator().hasNext(), "Eclipse 설정 복구 후 임시 폴더 정리");
+		}
+		Path scm = Write(settings.resolve(".svn/entries"), "keep");
+		Check(!AntAnalyzer.Analyze(source, "").Analyzed() && Files.exists(scm), "설정 내부의 형상관리 정보 보호");
+		Files.delete(scm);
+		Files.delete(scm.getParent());
+		Files.delete(source.resolve(".classpath"));
+		Project.Options options = new Project.Options();
+		options.mode = Project.Mode.SKIP;
+		Project skip = AntAnalyzer.Analyze(source, "");
+		new Builds(options, s -> {}).Verify(skip);
+		Apply.Run(skip, true, false);
+		Check(source.equals(skip.appliedPath) && skip.fingerprint.equals(Safe.Snapshot(skip.backupPath, null))
+				&& !Files.exists(settings) && !Files.exists(source.resolve(".project")) && Files.exists(source.resolve(".idea/misc.xml"))
+				&& Files.exists(source.resolve(".settings.bak/keep")), "검증 생략 및 .classpath 없는 프로젝트 전환");
+		count += 9;
+	}
+
+	private static void LaunchSettings(Path root) throws Exception {
+		Path source = root.resolve("app");
+		Fixtures.SourceJar(source);
+		String xml = "<launchConfiguration type='org.eclipse.jdt.launching.localJavaApplication'>"
+				+ "<stringAttribute key='org.eclipse.jdt.launching.MAIN_TYPE' value='Version'/>"
+				+ "<stringAttribute key='org.eclipse.jdt.launching.PROJECT_ATTR' value='app'/>"
+				+ "<stringAttribute key='org.eclipse.jdt.launching.PROGRAM_ARGUMENTS' value='\"\" \"one two\" last'/>"
+				+ "</launchConfiguration>";
+		Path launch = Write(source.resolve("configs/Demo.launch"), xml);
+		Write(source.resolve("Demo.launch"), xml);
+		Write(source.resolve(".settings/Test.launch"), xml);
+		Write(source.resolve("child/pom.xml"), "<project/>");
+		Write(source.resolve("child/Child.launch"), "keep");
+		Write(source.resolve(".factorypath"), "<factorypath><factorypathentry kind='PLUGIN' enabled='false' id='skip'/></factorypath>");
+		Project p = Verified(source);
+		Check(p.script.contains("runDemo_2") && p.script.contains("runTest") && p.script.contains("args('', 'one two', 'last')")
+				&& !p.script.contains("annotationProcessor") && !p.launch.Summary().contains("one two"), p.script);
+		Check(p.eclipseFiles.contains("configs/Demo.launch") && !p.eclipseFiles.contains(".settings/Test.launch")
+				&& !p.eclipseFiles.contains("child/Child.launch"), p.eclipseFiles);
+		// 마지막 실행 설정을 옮긴 후 중단하더라도 앞에서 이동한 모든 설정을 복원
+		String before = p.fingerprint;
+		Apply.Run(p, false, false, () -> {}, () -> {
+			if (Files.notExists(launch)) {
+				throw new IOException("실행 설정 이동 후 실패");
+			}
+		});
+		Check(p.applied.contains("실행 설정 이동 후 실패") && before.equals(Safe.Snapshot(source, null))
+				&& before.equals(Safe.Snapshot(p.backupPath, null)), p.ApplyDetail());
+		try {
+			Apply.Run(p, false, false, () -> {}, () -> {
+				if (Files.notExists(launch)) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			throw new AssertionError("실행 설정 제거 후 취소 누락");
+		} catch (java.util.concurrent.CancellationException expected) {
+			Check(Thread.interrupted() && before.equals(Safe.Snapshot(source, null)), "실행 설정 복원");
+		}
+		Write(launch, xml + "\n");
+		Apply.Run(p, false, false);
+		Check(!p.Ready() && Files.exists(launch) && Files.exists(source.resolve(".factorypath")), p.ApplyDetail());
+		count += 5;
+		for (String invalid : Arrays.asList("<!DOCTYPE launchConfiguration>" + xml, xml.replace("localJavaApplication", "remoteJavaApplication"),
+				xml.replace("value='app'", "value='child'"), xml.replace("one two", "--password=privateValue"),
+				xml.replace("PROGRAM_ARGUMENTS", "VM_ARGUMENTS").replace("\"\" \"one two\" last", "-javaagent:outside.jar"),
+				xml.replace("PROGRAM_ARGUMENTS", "WORKING_DIRECTORY").replace("\"\" \"one two\" last", "../outside"),
+				xml.replace("PROGRAM_ARGUMENTS", "CLASSPATH"))) {
+			Write(launch, invalid);
+			Project blocked = AntAnalyzer.Analyze(source, "");
+			Check(!blocked.Analyzed() && blocked.script.isEmpty() && !blocked.Summary().contains("privateValue")
+					&& blocked.review.toString().contains("Demo.launch"), blocked.review);
+			count++;
+		}
+	}
+
+	private static void FactorySettings(Path root) throws Exception {
+		Path source = root.resolve("app");
+		Fixtures.SourceJar(source);
+		Write(source.resolve(".project"), "<projectDescription><name>ProjectName</name></projectDescription>");
+		Path jar = Fixtures.Processor(source.resolve("tools"));
+		String xml = "<factorypath><factorypathentry kind='WKSPJAR' enabled='true' runInBatchMode='true'"
+				+ " id='/ProjectName/tools/generator.jar'/></factorypath>";
+		Path factory = Write(source.resolve(".factorypath"), xml);
+		Path prefs = Write(source.resolve(".settings/org.eclipse.jdt.apt.core.prefs"), "org.eclipse.jdt.apt.aptEnabled=false\n");
+		Project disabled = AntAnalyzer.Analyze(source, "");
+		Check(disabled.Analyzed() && disabled.factory.jars.isEmpty() && disabled.Approved(), disabled.review);
+		Write(prefs, "org.eclipse.jdt.apt.processorOptions/demoFlag=ok\n");
+		Project p = AntAnalyzer.Analyze(source, "");
+		Check(p.Analyzed() && p.factory.jars.contains("tools/generator.jar") && p.factory.Summary().contains("fixture.Generator")
+				&& p.script.contains("options.incremental = false") && p.script.contains("-AdemoFlag=ok")
+				&& !p.eclipse.NeedsApproval() && !p.Approved(), p.Summary());
+		Project.Options options = new Project.Options();
+		options.mode = Project.Mode.SKIP;
+		try (Builds builds = new Builds(options, s -> {})) {
+			builds.Verify(p, q -> true, q -> true, q -> false);
+			Check(!p.Ready() && !p.factoryApproved && !p.skipped && p.reason.contains("미승인"), p.reason);
+			builds.Verify(p, q -> true, q -> true, q -> true);
+			Check(p.Ready() && p.skipped && p.factoryApproved && !p.verified, p.reason);
+			Write(factory, xml + "\n");
+			Apply.Run(p, true, false);
+			Check(!p.Ready() && Files.exists(factory) && Files.exists(jar), p.ApplyDetail());
+		}
+		Path cp = Write(source.resolve(".classpath"), "<classpath><classpathentry kind='lib' path='tools/generator.jar'/></classpath>");
+		Project both = AntAnalyzer.Analyze(source, "");
+		Check(both.Analyzed() && both.eclipse.NeedsApproval() && both.script.contains("implementation files('tools/generator.jar')")
+				&& both.script.contains("annotationProcessor files('tools/generator.jar')") && both.libraries.size() == 1, both.Summary());
+		Files.delete(cp);
+		Write(prefs, "org.eclipse.jdt.apt.processorOptions/accessToken=privateValue\n");
+		Project sensitive = AntAnalyzer.Analyze(source, "");
+		Check(!sensitive.Analyzed() && sensitive.script.isEmpty() && !sensitive.Summary().contains("privateValue"), sensitive.review);
+		Files.delete(prefs);
+		Library(source.resolve("tools/ordinary.jar"), "1");
+		Write(source.resolve("tools/corrupt.jar"), "broken");
+		Jar(source.resolve("tools/incomplete.jar"), Collections.singletonMap(Archive.PROCESSOR, Bytes("example.Missing")), false);
+		count += 7;
+		for (String invalid : Arrays.asList("<!DOCTYPE factorypath>" + xml, xml.replace("WKSPJAR", "PLUGIN"), xml.replace("WKSPJAR", "VARJAR"),
+				xml.replace("tools/", "../"), xml.replace("generator.jar", "ordinary.jar"), xml.replace("generator.jar", "missing.jar"),
+				xml.replace("generator.jar", "corrupt.jar"), xml.replace("generator.jar", "incomplete.jar"))) {
+			Write(factory, invalid);
+			Project blocked = AntAnalyzer.Analyze(source, "");
+			new Builds(options, s -> {}).Verify(blocked);
+			Check(!blocked.Analyzed() && !blocked.Ready() && blocked.script.isEmpty() && Files.exists(factory), blocked.review);
+			count++;
+		}
+	}
+
 	private static void SourceRollback(Path root) throws Exception {
 		Path source = root.resolve("example");
 		Fixtures.SourceJar(source);
@@ -410,6 +575,79 @@ public final class UnitChecks {
 			Check(!files.iterator().hasNext(), "롤백 임시 파일 정리");
 		}
 		count += 7;
+	}
+
+	private static Project ApprovedLibrary(Path root) throws IOException {
+		Project p = AntAnalyzer.Analyze(root, "jar");
+		Project.Options options = new Project.Options();
+		options.mode = Project.Mode.SKIP;
+		try (Builds builds = new Builds(options, line -> {})) {
+			builds.Verify(p, project -> true, project -> true);
+		}
+		Check(p.Ready() && p.eclipse.copies.containsKey("lib/support.jar"), p.Summary() + p.reason);
+		return p;
+	}
+
+	private static void LibraryRollback(Path root) throws Exception {
+		Path source = root.resolve("example"), lib = source.resolve("lib"), jar = lib.resolve("support.jar");
+		Path external = Library(root.resolve("external/support.jar"), "1.0");
+		Fixtures.SourceJar(source);
+		Fixtures.Legacy(source.resolve("src/Legacy.java"), "MS949");
+		Write(source.resolve(".classpath"), "<classpath><classpathentry kind='lib' path='"
+				+ external.toString().replace(File.separatorChar, '/') + "'/></classpath>");
+		String hash = Safe.Hash(external), original = Safe.Snapshot(source, null);
+		Project p = ApprovedLibrary(source);
+		Apply.Run(p, true, false, () -> {}, () -> {
+			Check(hash.equals(Safe.Hash(jar)) && original.equals(Safe.Snapshot(p.backupPath, null)), "외부 JAR 복사 전 원본 백업");
+			throw new IOException("외부 JAR 복사 후 실패");
+		});
+		Check(p.applied.contains("복사 후 실패") && original.equals(Safe.Snapshot(source, null))
+				&& hash.equals(Safe.Hash(external)), p.ApplyDetail());
+		try {
+			Apply.Run(p, true, false, () -> {}, () -> Thread.currentThread().interrupt());
+			throw new AssertionError("외부 JAR 복사 후 취소 누락");
+		} catch (java.util.concurrent.CancellationException expected) {
+			Check(Thread.interrupted(), "JAR 복사 취소 신호 복원");
+		}
+		Check(original.equals(Safe.Snapshot(source, null)) && !Files.exists(lib), "취소 후 신규 lib 제거 및 소스 복구");
+		count += 4;
+
+		if (File.separatorChar == '/') {
+			Path other = Files.createDirectory(root.resolve("other"));
+			Apply.Run(p, true, false, () -> Files.createSymbolicLink(lib, other));
+			Check(Files.isSymbolicLink(lib) && !Files.exists(other.resolve("support.jar")), "적용 도중 lib 링크 변경 차단");
+			Files.delete(lib);
+			count++;
+		}
+		// 적용 도중 같은 이름의 파일을 다른 작업이 만들거나 편집하면 해당 파일을 유지
+		Apply.Run(p, true, false, () -> Write(jar, "keep"));
+		Check(p.appliedPath == null && Arrays.equals(Safe.Read(jar), Bytes("keep")), "기존 JAR 덮어쓰기 차단");
+		Files.delete(jar);
+		Files.delete(lib);
+		Apply.Run(p, true, false, () -> {}, () -> Write(jar, "changed"));
+		Check(p.appliedPath == null && Arrays.equals(Safe.Read(jar), Bytes("changed")), "편집한 JAR 보존");
+		Files.delete(jar);
+		Files.delete(lib);
+		Path extra = lib.resolve("keep.txt");
+		Apply.Run(p, true, false, () -> {}, () -> Write(extra, "keep"));
+		Check(!p.Ready() && !Files.exists(jar) && Arrays.equals(Safe.Read(extra), Bytes("keep")), "신규 lib 내부 파일 추가 감지");
+		count += 3;
+
+		String existing = Safe.Snapshot(source, null);
+		Project stale = ApprovedLibrary(source);
+		Library(external, "2.0");
+		Apply.Run(stale, true, false);
+		Check(!stale.Ready() && stale.backupPath == null && existing.equals(Safe.Snapshot(source, null)), "적용 전 외부 JAR 변경");
+		Project copying = ApprovedLibrary(source);
+		Apply.Run(copying, true, false, () -> Library(external, "3.0"));
+		Check(!copying.Ready() && existing.equals(Safe.Snapshot(source, null)), "백업 후 외부 JAR 변경");
+		Project changed = ApprovedLibrary(source);
+		Apply.Run(changed, true, false, () -> {}, () -> Library(external, "4.0"));
+		Check(!changed.Ready() && existing.equals(Safe.Snapshot(source, null)), "복사 후 외부 JAR 변경 및 기존 lib 유지");
+		try (DirectoryStream<Path> files = Files.newDirectoryStream(root, ".AmazingAnt-*")) {
+			Check(!files.iterator().hasNext(), "외부 JAR 롤백 임시 폴더 정리");
+		}
+		count += 4;
 	}
 
 	private static void SharedChecks(Path root) throws Exception {
@@ -505,12 +743,16 @@ public final class UnitChecks {
 			Compare(temp.resolve("files"));
 			SourceJars(temp.resolve("source-jars"));
 			SourceRollback(temp.resolve("source-rollback"));
+			LibraryRollback(temp.resolve("library-rollback"));
 			Projects(temp.resolve("projects"));
 			JarInputs(temp.resolve("jar-inputs"));
 			Encodings(temp.resolve("encoding"));
 			Safety(temp.resolve("safety"));
 			BackupChecks(temp.resolve("backup"));
 			RollbackChecks(temp.resolve("rollback"));
+			EclipseSettings(temp.resolve("eclipse-settings"));
+			LaunchSettings(temp.resolve("launch"));
+			FactorySettings(temp.resolve("factory"));
 			SharedChecks(temp.resolve("shared"));
 			Settings(temp.resolve("preferences"));
 			Tools(temp.resolve("tools"));

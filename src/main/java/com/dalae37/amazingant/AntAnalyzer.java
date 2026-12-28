@@ -58,6 +58,9 @@ final class AntAnalyzer {
 			analyzer.Parse("build.xml", "", false, 0);
 			analyzer.Target(p.target);
 			analyzer.Finish();
+			p.eclipse.Scan(p);
+			p.factory.Scan(p);
+			analyzer.EclipseFiles();
 			p.charset = SourceEncoding.Scan(p, encodings.getOrDefault(SourceEncoding.Key(p.root), ""));
 		} catch (IOException | IllegalArgumentException e) {
 			p.review.add(Safe.Error(e));
@@ -563,7 +566,7 @@ final class AntAnalyzer {
 			}
 		}
 		for (Project.Files source : project.sources) {
-			if (path.startsWith(source.dir)) {
+			if (path.startsWith(source.dir) && !file.endsWith(".launch")) {
 				return true;
 			}
 		}
@@ -580,6 +583,82 @@ final class AntAnalyzer {
 			}
 		}
 		return false;
+	}
+
+	// 하위 프로젝트와 형상관리 경로를 제외하고 현재 프로젝트의 공유 실행 설정만 수집
+	private Set<String> Launches() throws IOException {
+		Set<String> files = new TreeSet<>();
+		Files.walkFileTree(project.root, new SimpleFileVisitor<Path>() {
+			@Override
+			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attr) {
+				Safe.Check();
+				if (!dir.equals(project.root)) {
+					if (Safe.Skip(dir) || dir.endsWith("build-gradle")) {
+						return FileVisitResult.SKIP_SUBTREE;
+					}
+					for (String file : Arrays.asList(".project", "build.xml", "pom.xml", "settings.gradle", "settings.gradle.kts",
+							"build.gradle", "build.gradle.kts")) {
+						if (Files.isRegularFile(dir.resolve(file), LinkOption.NOFOLLOW_LINKS)) {
+							return FileVisitResult.SKIP_SUBTREE;
+						}
+					}
+				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attr) throws IOException {
+				Safe.Check();
+				if (file.getFileName().toString().endsWith(".launch")) {
+					String name = project.root.relativize(file).toString().replace(File.separatorChar, '/');
+					if (!attr.isRegularFile() || !Safe.Local(project.root, name).equals(file) || files.size() >= 1000) {
+						throw new IOException("Eclipse 실행 설정 경로 또는 파일 수 확인 필요");
+					}
+					files.add(name);
+				}
+				return FileVisitResult.CONTINUE;
+			}
+		});
+		return files;
+	}
+
+	// .settings 디렉터리는 하위 실행 설정도 함께 백업하고 한 번만 이동
+	private void EclipseFiles() throws IOException {
+		Set<String> settings = new LinkedHashSet<>(Arrays.asList(".classpath", ".project", ".settings", ".factorypath"));
+		for (String file : Launches()) {
+			try {
+				project.launch.Scan(project, file);
+				if (!file.startsWith(".settings/")) {
+					settings.add(file);
+				}
+			} catch (IOException e) {
+				project.review.add(Safe.Error(e));
+			}
+		}
+		for (String name : settings) {
+			Path path = Safe.Local(project.root, name);
+			if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+				continue;
+			}
+			boolean directory = name.equals(".settings");
+			if (directory ? !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) : !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+				throw new IOException("Eclipse 설정 형식 확인 필요  " + name);
+			}
+			// 실제 컴파일 입력이나 JAR 리소스를 설정 파일로 잘못 삭제하지 않도록 확인
+			try (Stream<Path> paths = Files.walk(path)) {
+				Iterator<Path> items = paths.iterator();
+				while (items.hasNext()) {
+					Safe.Check();
+					Path item = items.next();
+					String file = project.root.relativize(item).toString().replace(File.separatorChar, '/');
+					if (Safe.Skip(item) || Files.isSymbolicLink(item) || project.classpath.contains(file)
+							|| project.factory.jars.contains(file) || project.antFiles.contains(file) || Shared(file)) {
+						throw new IOException("Eclipse 설정과 보호 경로 또는 빌드 입력 중복  " + file);
+					}
+				}
+			}
+			project.eclipseFiles.add(name);
+		}
 	}
 
 	private void Finish() throws IOException {

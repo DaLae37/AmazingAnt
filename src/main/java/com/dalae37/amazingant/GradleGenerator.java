@@ -5,11 +5,11 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 final class GradleGenerator {
-	private static String Quote(String s) {
+	static String Quote(String s) {
 		return "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r") + "'";
 	}
 
-	private static String Values(Collection<String> list) {
+	static String Values(Collection<String> list) {
 		return list.stream().map(GradleGenerator::Quote).collect(Collectors.joining(", "));
 	}
 
@@ -48,8 +48,15 @@ final class GradleGenerator {
 		Patterns(out, p.sources.get(0), "\t\t");
 		// Ant에서 복사하지 않은 파일이 Gradle 기본 리소스 경로를 통해 포함되지 않도록 초기화
 		out.append("\t}\n\tresources.srcDirs = []\n}\n\n");
-		if (!p.classpath.isEmpty()) {
-			out.append("dependencies {\n\timplementation files(").append(Values(p.classpath)).append(")\n}\n\n");
+		if (!p.classpath.isEmpty() || !p.factory.jars.isEmpty()) {
+			out.append("dependencies {\n");
+			if (!p.classpath.isEmpty()) {
+				out.append("\timplementation files(").append(Values(p.classpath)).append(")\n");
+			}
+			if (!p.factory.jars.isEmpty()) {
+				out.append("\tannotationProcessor files(").append(Values(p.factory.jars)).append(")\n");
+			}
+			out.append("}\n\n");
 		}
 		out.append("compileJava {\n");
 		if (!p.release.isEmpty()) {
@@ -76,8 +83,13 @@ final class GradleGenerator {
 		if (p.nowarn) {
 			out.append("\toptions.warnings = false\n");
 		}
-		if (!p.args.isEmpty()) {
-			out.append("\toptions.compilerArgs += [").append(Values(p.args)).append("]\n");
+		List<String> args = new ArrayList<>(p.args);
+		args.addAll(p.factory.args);
+		if (!args.isEmpty()) {
+			out.append("\toptions.compilerArgs += [").append(Values(args)).append("]\n");
+		}
+		if (p.factory.batch) {
+			out.append("\toptions.incremental = false\n");
 		}
 		out.append("}\n\n");
 		if (!p.resources.isEmpty()) {
@@ -105,6 +117,8 @@ final class GradleGenerator {
 			p.manifest.forEach((k, v) -> out.append("\t\tattributes ").append(Quote(k)).append(": ").append(Quote(v)).append("\n"));
 			out.append("\t}\n");
 		}
-		p.script = out.append("}\n").toString();
+		out.append("}\n");
+		p.launch.Generate(out);
+		p.script = out.toString();
 	}
 }

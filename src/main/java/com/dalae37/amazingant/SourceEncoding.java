@@ -217,7 +217,7 @@ final class SourceEncoding {
 		if (!work.equals(work.toRealPath()) || work.startsWith(p.root) || p.root.startsWith(work)) {
 			throw new IOException("원본 프로젝트에서는 컴파일 설정 변경 불가");
 		}
-		if (changes.isEmpty() && target.equals(p.encoding)) {
+		if (changes.isEmpty() && target.equals(p.encoding) && !p.eclipse.NeedsApproval() && p.factory.jars.isEmpty()) {
 			return;
 		}
 		Path xml = Safe.Local(work, p.compileFile);
@@ -227,6 +227,8 @@ final class SourceEncoding {
 			throw new IOException("임시 사본의 javac 설정 확인 필요");
 		}
 		task.setAttribute("encoding", target);
+		p.eclipse.Configure(p, task);
+		p.factory.Configure(p, task, work);
 		if (!changes.isEmpty()) {
 			if (!p.encodingApproved) {
 				throw new IOException("변환 확인 필요");

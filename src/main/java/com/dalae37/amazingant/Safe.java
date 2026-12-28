@@ -163,19 +163,43 @@ final class Safe {
 	}
 
 	static String Snapshot(Path root, Path copy, Set<Path> created, Map<Path, Path> moved) throws IOException {
+		TreeMap<String, String> entries = new TreeMap<>();
+		Collect(root, copy, created, entries, null);
+		// 임시로 옮긴 파일과 .settings의 하위 폴더까지 원래 경로에 대입하여 전환 전 상태와 비교
+		for (Map.Entry<Path, Path> entry : moved.entrySet()) {
+			Collect(entry.getValue(), null, Collections.emptySet(), entries, root.relativize(entry.getKey()));
+		}
+		MessageDigest hash = Digest();
+		entries.forEach((key, value) -> hash.update((key + "\0" + value + "\0").getBytes(StandardCharsets.UTF_8)));
+		return Hex(hash.digest());
+	}
+
+	private static void Collect(Path root, Path copy, Set<Path> created, Map<String, String> entries, Path original) throws IOException {
 		if (!root.toRealPath().equals(root)) {
 			throw new IOException("원본 경로 변경");
 		}
-		TreeMap<String, String> entries = new TreeMap<>();
 		Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+			private void Add(Path relative, String value) throws IOException {
+				Path path = original == null ? relative : original.resolve(relative);
+				if (entries.put(path.toString(), value) != null) {
+					throw new IOException("전환 중 파일이 다시 생성됨 " + path);
+				}
+			}
+
 			@Override
 			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attr) throws IOException {
 				Check();
+				if (original != null && (Skip(dir) || !dir.equals(dir.toRealPath()))) {
+					throw new IOException("전환 중 설정 폴더 변경 " + original);
+				}
 				if (Skip(dir) && !root.equals(dir)) {
 					return FileVisitResult.SKIP_SUBTREE;
 				}
 				Path rel = root.relativize(dir);
-				entries.put(rel.toString(), "D");
+				// 전환 중 생성한 lib 폴더 자체만 제외하고 다른 작업이 추가한 파일은 검사
+				if (!created.contains(dir)) {
+					Add(rel, "D");
+				}
 				if (copy != null) {
 					Files.createDirectories(copy.resolve(rel));
 				}
@@ -185,7 +209,7 @@ final class Safe {
 			@Override
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attr) throws IOException {
 				Check();
-				if (Skip(file) || created.contains(file)) {
+				if (Skip(file) && original == null || created.contains(file)) {
 					return FileVisitResult.CONTINUE;
 				}
 				if (!attr.isRegularFile() || attr.isSymbolicLink()) {
@@ -194,20 +218,10 @@ final class Safe {
 				Path rel = root.relativize(file);
 				// 사본 생성 중 원본이 변경될 수 있어 실제 빌드에 사용할 사본 기준으로 해시 계산
 				Path input = copy == null ? file : Files.copy(file, copy.resolve(rel), LinkOption.NOFOLLOW_LINKS);
-				entries.put(rel.toString(), Hash(input));
+				Add(rel, Hash(input));
 				return FileVisitResult.CONTINUE;
 			}
 		});
-		// 전환 중에는 새 Gradle 설정과 변환본을 제외하고 임시로 옮긴 원본을 대입하여 비교
-		for (Map.Entry<Path, Path> entry : moved.entrySet()) {
-			String name = root.relativize(entry.getKey()).toString();
-			if (entries.put(name, Hash(entry.getValue())) != null) {
-				throw new IOException("전환 중 파일이 다시 생성됨 " + name);
-			}
-		}
-		MessageDigest hash = Digest();
-		entries.forEach((key, value) -> hash.update((key + "\0" + value + "\0").getBytes(StandardCharsets.UTF_8)));
-		return Hex(hash.digest());
 	}
 
 	// 호출자가 만든 임시 디렉터리에서만 사용

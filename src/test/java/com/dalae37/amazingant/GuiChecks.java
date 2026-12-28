@@ -284,9 +284,17 @@ public final class GuiChecks {
 					if (mixed) {
 						Check(text.contains("second_ant") && text.contains("src/Legacy.java") && text.contains("MS949")
 								&& text.contains("UTF-8") && !text.contains("hello_ant"), "백업 경로와 변환 대상 파일별 인코딩");
+						Check(!text.contains("삭제할 Eclipse 설정"), "Eclipse 설정이 없는 프로젝트의 삭제 안내 제외");
 					} else {
 						Check(text.contains("hello_ant_1") && text.contains("build.properties") && text.contains("config/compile.xml")
 								&& !text.contains("second"), "백업 경로, 삭제할 설정 및 검증 실패 프로젝트 제외");
+						Check(text.contains("백업 후 현재 폴더에서 삭제할 Eclipse 설정") && text.contains(".classpath")
+								&& text.contains(".project") && text.contains(".settings") && text.contains(".factorypath")
+								&& text.contains("Demo.launch"), "적용 전 Eclipse 설정 삭제 안내");
+						Check(text.contains("컴파일 시 실행할 프로세서") && text.contains("lib/generator.jar")
+								&& text.contains("자동 실행 안 함") && text.contains("runDemo"), "프로세서와 직접 실행할 작업 안내");
+						Check(text.contains("복사할 외부 JAR") && text.contains("공용 라이브러리") && text.contains("lib/tools-1.jar"),
+								"적용 전 외부 JAR 원본과 복사 경로 확인");
 					}
 					if (app.options.mode == Project.Mode.SKIP) {
 						Check(dialog.apply.getText().contains("검증 없이"), "검증 생략 경고");
@@ -316,6 +324,72 @@ public final class GuiChecks {
 		throw new AssertionError("소스 인코딩 변경 버튼 누락");
 	}
 
+	private static void EclipseDetail() {
+		AtomicBoolean found = new AtomicBoolean();
+		SwingUtilities.invokeLater(() -> {
+			for (Window w : app.getOwnedWindows()) {
+				if (w instanceof JDialog && w.isShowing() && "hello 상세".equals(((JDialog)w).getTitle())) {
+					try {
+						JOptionPane pane = (JOptionPane)((JDialog)w).getContentPane().getComponent(0);
+						JTabbedPane tabs = (JTabbedPane)pane.getMessage();
+						tabs.setSelectedIndex(tabs.indexOfTab("Eclipse 설정"));
+						JScrollPane scroll = (JScrollPane)tabs.getSelectedComponent();
+						String text = ((JTextArea)scroll.getViewport().getView()).getText();
+						found.set(text.contains("generator.jar") && text.contains("미승인") && text.contains("Demo.launch")
+								&& text.contains("runDemo") && !text.contains("sampleValue"));
+						Preview(w, "gui-eclipse-detail");
+					} finally {
+						w.dispose();
+					}
+				}
+			}
+		});
+		app.table.setRowSelectionInterval(0, 0);
+		Rectangle cell = app.table.getCellRect(0, 1, true);
+		app.table.dispatchEvent(new MouseEvent(app.table, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+				0, cell.x + 5, cell.y + 5, 2, false, MouseEvent.BUTTON1));
+		Check(found.get(), "Eclipse 상세에서 프로세서 승인 상태와 실행 작업 표시 및 인수 값 제외");
+	}
+
+	private static Timer EclipseApproval(AtomicInteger prompts, AtomicInteger factories) {
+		return new Timer(100, e -> {
+			for (Window w : app.getOwnedWindows()) {
+				if (!(w instanceof JDialog) || !w.isShowing()) {
+					continue;
+				}
+				String title = ((JDialog)w).getTitle();
+				boolean factory = title.endsWith("프로세서 실행 확인");
+				if (!factory && !title.endsWith("Eclipse JAR 사용 확인")) {
+					continue;
+				}
+				JOptionPane pane = (JOptionPane)((JDialog)w).getContentPane().getComponent(0);
+				int answer = 1;
+				try {
+					Object[] message = (Object[])pane.getMessage();
+					JScrollPane preview = (JScrollPane)message[message.length - 1];
+					String text = ((JTextArea)preview.getViewport().getView()).getText();
+					boolean skip = app.options.mode == Project.Mode.SKIP;
+					Check("건너뛰기".equals(pane.getInitialValue()) && message[1].toString().contains(skip ? "검증 안 함" : "임시 사본"),
+							"검증 방식별 안내 및 기본 선택");
+					if (factory) {
+						Check("프로세서 실행 허용".equals(pane.getOptions()[0]) && text.contains("generator.jar")
+								&& message[0].toString().contains("코드를 실행") && message[1].toString().contains("적용 후"),
+								"프로세서 실행 경고와 적용 후 안내");
+						Preview(w, skip ? "gui-factory-skip" : "gui-factory-build");
+					} else {
+						Check("JAR 사용 허용".equals(pane.getOptions()[0]) && text.contains("공용 라이브러리")
+								&& text.contains("lib/tools-1.jar"), "JAR 확인 경로");
+						Preview(w, skip ? "gui-eclipse-skip" : "gui-eclipse-build");
+					}
+					// 일반 JAR과 프로세서를 각각 한 번씩 거부하고 재시도부터 승인
+					answer = (factory ? factories : prompts).getAndIncrement() == 0 ? 1 : 0;
+				} finally {
+					pane.setValue(pane.getOptions()[answer]);
+				}
+			}
+		});
+	}
+
 	private static void EncodingAndSkip() throws Exception {
 		AtomicInteger prompts = new AtomicInteger();
 		Timer answer = new Timer(100, e -> {
@@ -334,9 +408,12 @@ public final class GuiChecks {
 		try {
 			SwingUtilities.invokeAndWait(() -> {
 				Check(app.options.mode == Project.Mode.SKIP && app.verify.getText().equals("변환만 실행"), "검증 생략 버튼");
+				app.filter.setSelectedItem("Eclipse JAR 추가");
+				Check(app.table.getRowCount() == 1 && app.table.getValueAt(0, 1).equals("hello"), "Eclipse JAR 필터");
 				app.filter.setSelectedItem("인코딩 확인");
 				Check(app.table.getRowCount() == 1 && app.table.getValueAt(0, 8).toString().contains("변환 1개"), "인코딩 필터");
 				app.filter.setSelectedItem("전체 상태");
+				EclipseDetail();
 				Preview(app, "gui-skip");
 				answer.start();
 				app.verify.doClick();
@@ -345,9 +422,27 @@ public final class GuiChecks {
 			Wait();
 			SwingUtilities.invokeAndWait(() -> {
 				Project hello = app.projects.get(0), second = app.projects.get(1);
-				Check(hello.skipped && !hello.verified && hello.result == null && app.apply.isEnabled(), app.log.getText());
+				Check(!hello.Ready() && !hello.eclipseApproved && hello.antLog.isEmpty() && !app.apply.isEnabled()
+						&& !Files.exists(hello.root.resolve("lib/tools-1.jar")), "외부 JAR 미승인 시 복사 및 적용 차단");
 				Check(!second.Ready() && second.reason.contains("미승인") && second.antLog.isEmpty(), second.reason);
+				app.table.setValueAt(false, 1, 0);
+				app.verify.doClick();
+			});
+			Wait();
+			SwingUtilities.invokeAndWait(() -> {
+				Project hello = app.projects.get(0);
+				Check(!hello.Ready() && !hello.factoryApproved && hello.reason.contains("미승인")
+						&& !app.apply.isEnabled() && !Files.exists(hello.root.resolve("lib/generator.jar")), "프로세서 미승인 시 적용 차단");
+				app.verify.doClick();
+			});
+			Wait();
+			SwingUtilities.invokeAndWait(() -> {
+				Project hello = app.projects.get(0);
+				Check(hello.eclipseApproved && hello.factoryApproved && hello.skipped && !hello.verified && hello.result == null && app.apply.isEnabled()
+						&& !Files.exists(hello.root.resolve("lib/tools-1.jar")), app.log.getText());
 				ApplyProject(true);
+				app.table.setValueAt(false, 0, 0);
+				app.table.setValueAt(true, 1, 0);
 				app.verify.doClick();
 			});
 			Wait();
@@ -357,7 +452,6 @@ public final class GuiChecks {
 		SwingUtilities.invokeAndWait(() -> {
 			Project second = app.projects.get(1);
 			Check(prompts.get() == 2 && second.Ready() && second.encodingApproved && second.skipped && !second.verified, app.log.getText());
-			app.table.setValueAt(false, 0, 0);
 			ApplyProject(true, true);
 			app.table.setValueAt(true, 0, 0);
 			app.filter.setSelectedItem("인코딩 확인");
@@ -390,7 +484,8 @@ public final class GuiChecks {
 					&& second.charset.target.equals("MS949") && second.charset.changes.isEmpty(), app.log.getText());
 			app.filter.setSelectedItem("전체 상태");
 			app.mode.setSelectedItem(Project.Mode.BUILD);
-			Check(!app.apply.isEnabled() && app.projects.stream().noneMatch(p -> p.skipped), "검증 모드 변경 후 이전 결과 해제");
+			Check(!app.apply.isEnabled() && app.projects.stream().noneMatch(p -> p.skipped || p.eclipseApproved || p.factoryApproved),
+					"검증 모드 변경 후 이전 결과 및 JAR, 프로세서 승인 해제");
 			second.target = "missing-ant-target";
 			app.table.setValueAt(false, 0, 0);
 			app.verify.doClick();
@@ -410,6 +505,8 @@ public final class GuiChecks {
 		Check(!GraphicsEnvironment.isHeadless(), "그래픽 세션 필요");
 		Path temp = Files.createTempDirectory("AmazingAnt-gui-").toRealPath();
 		Path examples = temp.resolve("examples");
+		AtomicInteger approvals = new AtomicInteger(), factories = new AtomicInteger();
+		Timer eclipse = EclipseApproval(approvals, factories);
 		try {
 			Fixtures.Create(examples);
 			Fixtures.Legacy(examples.resolve("second/src/Legacy.java"), "MS949");
@@ -418,6 +515,22 @@ public final class GuiChecks {
 			Path saved = UnitChecks.Write(temp.resolve("설정/settings.properties"),
 					"bundled=" + !BundledTools.INCLUDED + "\nant=이전 Ant\ngradle=이전 Gradle\nnanum=false\nfontSize=18\n");
 			Path jar = IntegrationChecks.Baseline(examples.resolve("hello"), temp, IntegrationChecks.Options());
+			Path external = UnitChecks.Library(examples.resolve("공용 라이브러리/tools-1.jar"), "1");
+			UnitChecks.Write(examples.resolve("hello/.classpath"),
+					"<classpath><classpathentry kind=\"lib\" path=\"../공용 라이브러리/tools-1.jar\"/></classpath>");
+			UnitChecks.Write(examples.resolve("hello/.project"), "<projectDescription><name>hello</name></projectDescription>");
+			UnitChecks.Write(examples.resolve("hello/.settings/team/compile.prefs"), "encoding=UTF-8\n");
+			Path processor = Fixtures.Processor(temp.resolve("processor"));
+			UnitChecks.Write(examples.resolve("hello/.factorypath"),
+					"<factorypath><factorypathentry kind=\"EXTJAR\" id=\"" + processor.toString().replace('\\', '/').replace("&", "&amp;")
+							+ "\" enabled=\"true\" runInBatchMode=\"false\"/></factorypath>");
+			UnitChecks.Write(examples.resolve("hello/Demo.launch"),
+					"<launchConfiguration type=\"org.eclipse.jdt.launching.localJavaApplication\">"
+							+ "<stringAttribute key=\"org.eclipse.jdt.launching.MAIN_TYPE\" value=\"demo.Hello\"/>"
+							+ "<stringAttribute key=\"org.eclipse.jdt.launching.PROJECT_ATTR\" value=\"hello\"/>"
+							+ "<stringAttribute key=\"org.eclipse.jdt.launching.PROGRAM_ARGUMENTS\" value=\"sampleValue\"/>"
+							+ "</launchConfiguration>");
+			String original = Safe.Snapshot(examples.resolve("hello"), null);
 			SwingUtilities.invokeAndWait(() -> {
 				Appearance.Configure();
 				app = new AmazingAnt(saved);
@@ -495,6 +608,7 @@ public final class GuiChecks {
 			SwingUtilities.invokeAndWait(() -> {
 				Check(app.table.getRowCount() == 2 && app.verify.isEnabled() && !app.apply.isEnabled(), app.log.getText());
 				Check(app.projects.stream().noneMatch(p -> p.verified), "분석만 한 경우 적용 금지");
+				eclipse.start();
 			});
 			EncodingAndSkip();
 			SwingUtilities.invokeAndWait(() -> {
@@ -517,6 +631,9 @@ public final class GuiChecks {
 			SwingUtilities.invokeAndWait(() -> {
 				Project hello = app.projects.get(0);
 				Comparison.Result result = hello.result;
+				Check(approvals.get() == 4 && factories.get() == 3 && hello.eclipseApproved && hello.factoryApproved
+						&& !Files.exists(hello.root.resolve("lib/tools-1.jar")) && !Files.exists(hello.root.resolve("lib/generator.jar")),
+						"검증 시 외부 JAR 및 프로세서 재승인과 원본 유지");
 				Check(!app.apply.isEnabled() && !hello.verified && app.table.getValueAt(0, 6).toString().contains("엄격 실패"), app.log.getText());
 				app.filter.setSelectedItem("검증 실패");
 				Check(app.table.getRowCount() == 2, "엄격 검증 실패 필터");
@@ -548,9 +665,18 @@ public final class GuiChecks {
 				ApplyProject(true);
 				Check(!Files.exists(examples.resolve("hello_ant_1")) && Files.exists(hello.root.resolve("build.xml"))
 						&& !Files.exists(hello.root.resolve("build.gradle")), "취소 시 미생성");
-				ApplyProject(false);
 			});
+			Check(original.equals(Safe.Snapshot(examples.resolve("hello"), null)), "적용 취소 후 Eclipse 설정과 원본 유지");
+			SwingUtilities.invokeAndWait(() -> ApplyProject(false));
 			Wait();
+			Check(original.equals(Safe.Snapshot(examples.resolve("hello_ant_1"), null))
+					&& !Files.exists(examples.resolve("hello/.classpath")) && !Files.exists(examples.resolve("hello/.project"))
+					&& !Files.exists(examples.resolve("hello/.settings")) && !Files.exists(examples.resolve("hello/.factorypath"))
+					&& !Files.exists(examples.resolve("hello/Demo.launch")), "Eclipse 설정 전체 백업 및 현재 폴더에서 삭제");
+			Check(Safe.Hash(external).equals(Safe.Hash(examples.resolve("hello/lib/tools-1.jar")))
+					&& Safe.Hash(processor).equals(Safe.Hash(examples.resolve("hello/lib/generator.jar")))
+					&& !Files.exists(examples.resolve("hello_ant_1/lib/tools-1.jar")), "적용 시에만 외부 JAR 복사");
+			System.out.println("Eclipse JAR 및 프로세서 승인·거부, 실행 작업 상세, 검증 방식별 재확인, 설정 백업 및 삭제, lib 복사 통과");
 			SwingUtilities.invokeAndWait(() -> {
 				Path target = examples.resolve("hello"), backup = examples.resolve("hello_ant_1");
 				app.filter.setSelectedItem("적용 완료");
@@ -584,6 +710,7 @@ public final class GuiChecks {
 			System.out.println("Swing 아이콘, 현재·하위 폴더 확인, 취소, 전체 선택·해제, 검색, 정렬, 선택, 검증 필터, EDT 응답, 진행률 및 취소 통과");
 		} finally {
 			SwingUtilities.invokeAndWait(() -> {
+				eclipse.stop();
 				if (app != null) {
 					app.dispose();
 				}

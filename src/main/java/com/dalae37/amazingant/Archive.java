@@ -9,6 +9,9 @@ import java.util.jar.*;
 import java.util.zip.*;
 
 final class Archive {
+	static final String PROCESSOR = "META-INF/services/javax.annotation.processing.Processor";
+	final Set<String> processors = new LinkedHashSet<>();
+
 	static final class Entry {
 		String hash, version = "", textHash, encoding;
 		long time;
@@ -89,12 +92,13 @@ final class Archive {
 					continue;
 				}
 				boolean manifest = name.equalsIgnoreCase("META-INF/MANIFEST.MF");
+				boolean processor = library && name.equals(PROCESSOR);
 				boolean pom = library && (name.endsWith("/pom.properties") || name.endsWith("/pom.xml")
 						|| name.equals("pom.xml") || name.equals("pom.properties"));
-				if ((pom || manifest) && (size > 2 * Safe.MB || (metaSize += size) > 8 * Safe.MB)) {
+				if ((processor || pom || manifest) && (size > 2 * Safe.MB || (metaSize += size) > 8 * Safe.MB)) {
 					throw new IOException("JAR 메타데이터 제한 초과");
 				}
-				ByteArrayOutputStream meta = pom || manifest ? new ByteArrayOutputStream() : null;
+				ByteArrayOutputStream meta = processor || pom || manifest ? new ByteArrayOutputStream() : null;
 				byte[] source = compareSources && name.endsWith(".java") && size <= SourceEncoding.LIMIT ? new byte[(int)size] : null;
 				byte[] header = new byte[8];
 				MessageDigest digest = Safe.Digest();
@@ -149,6 +153,17 @@ final class Archive {
 					Manifest mf = new Manifest(new ByteArrayInputStream(meta.toByteArray()));
 					archive.Attributes("", mf.getMainAttributes());
 					mf.getEntries().forEach((key, attrs) -> archive.Attributes(key + " / ", attrs));
+				} else if (processor) {
+					// 분석할 때 클래스는 로딩하지 않고 서비스 파일에 등록된 프로세서 이름만 확인
+					for (String line : new String(meta.toByteArray(), StandardCharsets.UTF_8).split("\\r?\\n")) {
+						String provider = line.split("#", 2)[0].trim();
+						if (!provider.isEmpty()) {
+							if (provider.length() > 512 || !provider.matches("\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*(?:\\.\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*)*")) {
+								throw new IOException("프로세서 등록 형식 확인 필요");
+							}
+							archive.processors.add(provider);
+						}
+					}
 				} else if (pom) {
 					archive.metadata.put(name, meta.toByteArray());
 				}

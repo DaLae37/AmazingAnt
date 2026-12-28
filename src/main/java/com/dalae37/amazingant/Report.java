@@ -31,10 +31,17 @@ final class Report {
 			item.put("Manifest", lib.manifest);
 			item.put("상태", lib.status);
 			item.put("클래스패스", lib.used);
+			item.put("어노테이션 프로세서 경로", p.factory.jars.contains(lib.path));
 			libraries.add(item);
 		}
 		row.put("라이브러리", libraries);
 		row.put("충돌", p.conflicts);
+		row.put("Eclipse .classpath", p.eclipse.Summary());
+		row.put("Eclipse JAR 승인", p.eclipseApproved);
+		row.put("Eclipse .factorypath", p.factory.Summary());
+		row.put("어노테이션 프로세서 승인", p.factoryApproved);
+		row.put("Eclipse 실행 설정", p.launch.Summary());
+		row.put("복사한 JAR", p.appliedPath == null ? Collections.emptyList() : p.eclipse.copies.keySet());
 		row.put("Ant 빌드", p.ant);
 		row.put("Ant 실패 사유", p.antFailure);
 		row.put("Gradle 빌드", p.gradle);
@@ -59,6 +66,7 @@ final class Report {
 		row.put("적용 경로", p.appliedPath == null ? "" : p.appliedPath);
 		row.put("Ant 백업 경로", p.backupPath == null ? "" : p.backupPath);
 		row.put("삭제한 Ant 설정", p.appliedPath == null ? Collections.emptyList() : p.antFiles);
+		row.put("삭제한 Eclipse 설정", p.appliedPath == null ? Collections.emptyList() : p.eclipseFiles);
 		return row;
 	}
 

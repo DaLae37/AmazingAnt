@@ -13,10 +13,16 @@ final class Apply {
 		void Run() throws IOException;
 	}
 
-	// Gradle도 실제 전환 후와 동일하게 Ant 설정을 제거한 임시 사본에서 검증
+	// Gradle도 실제 전환 후와 동일하게 Ant와 Eclipse 설정을 제거한 임시 사본에서 검증
 	static void Write(Path dir, Project p) throws IOException {
+		if (!dir.equals(dir.toRealPath()) || dir.startsWith(p.root) || p.root.startsWith(dir)) {
+			throw new IOException("원본 프로젝트에서는 빌드 설정 제거 불가");
+		}
 		for (String file : p.antFiles) {
 			Files.delete(Safe.Local(dir, file));
+		}
+		for (String file : p.eclipseFiles) {
+			Safe.RemoveTree(Safe.Local(dir, file));
 		}
 		Files.write(dir.resolve("build.gradle"), p.script.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
 		Files.write(dir.resolve("settings.gradle"), p.settings.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
@@ -32,11 +38,61 @@ final class Apply {
 
 	static void CheckSource(Project p, String snapshot) throws IOException {
 		if (!p.verifiedFingerprint.equals(snapshot)) {
-			p.skipped = false;
-			p.verified = false;
-			p.verifiedFingerprint = "";
-			p.reason = "변환 후 원본 변경. 재분석 필요";
+			Changed(p, "변환 후 원본 변경. 재분석 필요");
 			throw new IOException(p.reason);
+		}
+	}
+
+	private static void Changed(Project p, String reason) {
+		p.skipped = false;
+		p.verified = false;
+		p.verifiedFingerprint = "";
+		p.reason = reason;
+	}
+
+	// 외부 JAR은 프로젝트 백업에 포함되지 않아 원본을 별도로 확인
+	private static void CheckExternal(Project p) throws IOException {
+		try {
+			p.eclipse.Check();
+		} catch (IOException e) {
+			Changed(p, Safe.Error(e));
+			throw e;
+		}
+	}
+
+	private static void CopyLibraries(Project p, Path staging, Map<Path, Created> created) throws IOException {
+		if (p.eclipse.copies.isEmpty()) {
+			return;
+		}
+		Path lib = Safe.Local(p.root, "lib");
+		if (!p.root.equals(p.root.toRealPath())) {
+			throw new IOException("프로젝트 경로 변경");
+		}
+		if (Files.notExists(lib, LinkOption.NOFOLLOW_LINKS)) {
+			Files.createDirectory(lib);
+			created.put(lib, new Created(lib));
+		}
+		// 모든 JAR은 임시 폴더에서 복사와 해시 확인을 끝낸 후 기존 파일을 덮어쓰지 않고 이동
+		for (String name : p.eclipse.copies.keySet()) {
+			Safe.Check();
+			Path next = staging.resolve("library");
+			try {
+				p.eclipse.Copy(name, next);
+				Safe.Check();
+				Path target = Safe.Local(p.root, name);
+				if (!lib.equals(target.getParent()) || !lib.equals(lib.toRealPath())
+						|| !Files.isDirectory(lib, LinkOption.NOFOLLOW_LINKS)) {
+					throw new IOException("라이브러리 복사 경로 변경 " + name);
+				}
+				Files.move(next, target);
+				created.put(target, new Created(target, p.eclipse.hashes.get(name)));
+			} catch (IOException e) {
+				// 복사 중 외부 JAR이 바뀌었다면 재분석 전까지 다시 적용하지 않음
+				CheckExternal(p);
+				throw e;
+			} finally {
+				Files.deleteIfExists(next);
+			}
 		}
 	}
 
@@ -96,6 +152,7 @@ final class Apply {
 			if (!p.antFiles.contains("build.xml") || p.script.isEmpty() || p.settings.isEmpty()) {
 				throw new IOException("전환할 빌드 설정 확인 필요");
 			}
+			CheckExternal(p);
 			// 백업이 완성되기 전에는 현재 프로젝트에 파일을 생성하거나 삭제하지 않음
 			p.backupPath = AntBackup.Create(p);
 			CheckSource(p, Safe.Snapshot(p.root, null));
@@ -106,12 +163,18 @@ final class Apply {
 
 			// 설정 파일을 임시로 옮겨 두고 전환 중 실패하거나 취소한 경우 원래 위치로 복구
 			staging = Files.createTempDirectory(p.root.getParent(), ".AmazingAnt-settings-");
+			CopyLibraries(p, staging, created);
 			Convert(p, staging, moved, created);
-			for (String name : p.antFiles) {
+			Set<String> settings = new LinkedHashSet<>(p.antFiles);
+			settings.addAll(p.eclipseFiles);
+			for (String name : settings) {
 				Safe.Check();
 				Path source = Safe.Local(p.root, name);
-				if (!p.root.equals(p.root.toRealPath()) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
-					throw new IOException("Ant 설정 경로 변경 " + name);
+				// .settings는 빈 폴더도 복구할 수 있도록 디렉터리 전체를 한 번에 이동
+				boolean directory = name.equals(".settings") && p.eclipseFiles.contains(name);
+				if (!source.equals(source.toRealPath()) || !(directory ? Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
+						: Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS))) {
+					throw new IOException("설정 경로 변경 " + name);
 				}
 				Path file = Files.move(source, staging.resolve(String.valueOf(moved.size())));
 				moved.put(source, file);
@@ -121,6 +184,7 @@ final class Apply {
 				throw new IOException("적용 도중 Ant 백업 변경");
 			}
 			CheckSource(p, Safe.Snapshot(p.root, null, created.keySet(), moved));
+			CheckExternal(p);
 			CheckCreated(created);
 			Safe.Check();
 			p.appliedPath = p.root;
@@ -131,7 +195,10 @@ final class Apply {
 			boolean cancelled = interrupted || e instanceof CancellationException;
 			p.applied = "적용 보류 " + (cancelled ? "작업 취소" : Safe.Error(e));
 			// 롤백 시 이번 작업에서 생성한 파일이라도 다른 작업에서 수정하거나 교체한 경우에는 유지
-			for (Map.Entry<Path, Created> entry : created.entrySet()) {
+			// 새 lib 폴더는 복사한 JAR을 모두 제거한 후 비어 있을 때만 삭제
+			List<Map.Entry<Path, Created>> rollback = new ArrayList<>(created.entrySet());
+			Collections.reverse(rollback);
+			for (Map.Entry<Path, Created> entry : rollback) {
 				Path file = entry.getKey();
 				try {
 					if (entry.getValue().Unchanged(file)) {
@@ -139,6 +206,8 @@ final class Apply {
 					} else {
 						p.applied += " / 파일 소유 확인 필요 " + file;
 					}
+				} catch (DirectoryNotEmptyException kept) {
+					p.applied += " / 추가 파일이 있는 폴더 유지 " + file;
 				} catch (IOException | RuntimeException failure) {
 					p.applied += " / 롤백 확인 필요 " + Safe.Error(failure);
 				}
@@ -164,7 +233,7 @@ final class Apply {
 					// 복구 중 경합이 발생했다면 원본이 남은 임시 폴더를 보존
 					if (p.appliedPath != null) {
 						for (Path file : moved.values()) {
-							Files.delete(file);
+							Safe.RemoveTree(file);
 						}
 					}
 					Files.delete(staging);
@@ -192,13 +261,22 @@ final class Apply {
 		final String hash;
 		boolean complete;
 
+		Created(Path directory) throws IOException {
+			attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+			if (!attributes.isDirectory()) {
+				throw new IOException("생성한 폴더 변경 " + directory);
+			}
+			data = null;
+			hash = null;
+		}
+
 		Created(Path file, byte[] data) throws IOException {
 			attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 			this.data = data;
 			hash = null;
 		}
 
-		// 프로젝트의 모든 변환본을 메모리에 유지하지 않도록 소스는 해시로 확인
+		// 프로젝트의 모든 변환본을 메모리에 유지하지 않도록 소스와 JAR은 해시로 확인
 		Created(Path file, String hash) throws IOException {
 			attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 			data = null;
@@ -210,8 +288,14 @@ final class Apply {
 				return false;
 			}
 			BasicFileAttributes now = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-			if (!now.isRegularFile() || !Objects.equals(attributes.fileKey(), now.fileKey())
+			if (!Objects.equals(attributes.fileKey(), now.fileKey())
 					|| !attributes.creationTime().equals(now.creationTime())) {
+				return false;
+			}
+			if (attributes.isDirectory()) {
+				return now.isDirectory() && file.equals(file.toRealPath());
+			}
+			if (!now.isRegularFile()) {
 				return false;
 			}
 			if (hash != null) {

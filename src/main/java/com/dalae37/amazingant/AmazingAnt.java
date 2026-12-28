@@ -24,7 +24,8 @@ public final class AmazingAnt extends JFrame {
 	private static final int ENCODING = 8;
 	private static final String[] FILTERS = {"전체 상태", "분석 완료", "수동 검토", "충돌 있음", "검증 성공", "검증 실패",
 			"검증 안 함", "적용 완료", "적용 보류", "바이너리 동일", "내부 콘텐츠 동일", "클래스 불일치",
-			"리소스 불일치", "Manifest 불일치", "라이브러리 불일치", "소스 불일치", "검증 불가", Comparison.ENCODING, "인코딩 확인"};
+			"리소스 불일치", "Manifest 불일치", "라이브러리 불일치", "소스 불일치", "검증 불가", Comparison.ENCODING,
+			"Eclipse JAR 추가", "인코딩 확인"};
 
 	final Project.Options options = new Project.Options();
 	private final UserSettings saved;
@@ -565,6 +566,9 @@ public final class AmazingAnt extends JFrame {
 						if (Comparison.ENCODING.equals(FILTERS[status])) {
 							return p.result != null && !p.result.encodings.isEmpty();
 						}
+						if ("Eclipse JAR 추가".equals(FILTERS[status])) {
+							return p.eclipse.NeedsApproval() || !p.factory.jars.isEmpty();
+						}
 						return status == FILTERS.length - 1 ? !p.charset.errors.isEmpty() || !p.charset.changes.isEmpty()
 							: p.Status().contains(FILTERS[status]);
 				}
@@ -707,9 +711,10 @@ public final class AmazingAnt extends JFrame {
 		});
 	}
 
-	private JScrollPane EncodingSummary(Project p) {
-		String text = p.charset.Summary();
-		JScrollPane pane = Text(text, 0, 0);
+	private JScrollPane Preview(String text) {
+		JTextArea area = new JTextArea(text);
+		area.setLineWrap(true);
+		JScrollPane pane = Text(area);
 		Dimension screen = getToolkit().getScreenSize();
 		int height = Math.max(156, Math.min(340, text.split("\n").length * 19 + 42));
 		pane.setPreferredSize(new Dimension(Math.min(660, screen.width - 210), Math.min(height, screen.height - 240)));
@@ -731,7 +736,7 @@ public final class AmazingAnt extends JFrame {
 		Object[] content = {Group(new JLabel("컴파일 인코딩  "), field),
 				"Ant 설정  " + (p.encoding.isEmpty() ? "미지정 (기본 UTF-8)" : p.encoding),
 				"설정을 바꾸면 해당 프로젝트만 다시 검사합니다. 소스는 프로젝트 적용 시 백업 후 변환합니다.",
-				EncodingSummary(p)};
+				Preview(Safe.Redact(p.charset.Summary()))};
 		if (JOptionPane.showConfirmDialog(this, content, p.name + " 소스 인코딩", JOptionPane.OK_CANCEL_OPTION,
 				JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
 			return;
@@ -767,17 +772,41 @@ public final class AmazingAnt extends JFrame {
 
 	// 승인 후 검증은 사본에서 진행하고 실제 소스는 프로젝트 적용 시에만 변경
 	private boolean ApproveEncoding(Project p) {
+		return Approve(p, "인코딩 변환 확인", "인코딩 변환 허용", () -> new Object[]{
+				"컴파일 인코딩과 다른 Java 파일이 있습니다. 추정한 인코딩과 경로를 확인하세요.",
+				"프로젝트 적용 시 원본을 _ant에 백업하고 현재 폴더의 아래 소스 파일을 변환합니다.",
+				options.mode == Project.Mode.SKIP ? "검증 안 함  ·  지금은 소스를 변경하지 않습니다." : "검증 단계에서는 임시 사본만 변경합니다.",
+				Preview(Safe.Redact(p.charset.Summary()))});
+	}
+
+	private boolean ApproveEclipse(Project p) {
+		return Approve(p, "Eclipse JAR 사용 확인", "JAR 사용 허용", () -> new Object[]{
+				"Eclipse .classpath에서 찾은 JAR을 컴파일 클래스패스에 추가합니다. 출처와 경로를 확인하세요.",
+				options.mode == Project.Mode.SKIP ? "검증 안 함  ·  빌드와 JAR 비교를 생략합니다."
+						: "검증 단계에서는 임시 사본의 Ant와 Gradle 빌드에만 반영합니다.",
+				"프로젝트 적용 시 원본을 백업하고 외부 JAR만 현재 폴더의 lib에 복사합니다.",
+				Preview(p.eclipse.Summary())});
+	}
+
+	// 컴파일 중에 코드가 실행되므로 일반 클래스패스와 별도로 승인
+	private boolean ApproveFactory(Project p) {
+		return Approve(p, "프로세서 실행 확인", "프로세서 실행 허용", () -> new Object[]{
+				".factorypath의 어노테이션 프로세서는 컴파일할 때 JAR 안의 코드를 실행합니다.",
+				options.mode == Project.Mode.SKIP ? "검증 안 함  ·  지금은 실행하지 않고 프로젝트 적용 후 Gradle 빌드 시 실행합니다."
+						: "검증 시 임시 사본의 Ant와 Gradle 빌드에서 실행하며 프로젝트 적용 후에도 Gradle 빌드 시 실행합니다.",
+				"출처와 경로를 확인하고 신뢰하는 JAR만 허용하세요. 외부 JAR은 적용 시 lib에 복사합니다.",
+				Preview(p.factory.Summary())});
+	}
+
+	// 확인 창만 화면 스레드에서 표시하고 프로젝트마다 승인을 다시 받음
+	private boolean Approve(Project p, String title, String allow, Supplier<Object[]> content) {
 		FutureTask<Boolean> choice = new FutureTask<>(() -> {
 			if (stopping) {
 				return false;
 			}
-			current.setText("인코딩 변환 확인  " + p.name);
-			String[] buttons = {"인코딩 변환 허용", "건너뛰기"};
-			Object[] content = {"컴파일 인코딩과 다른 Java 파일이 있습니다. 추정한 인코딩과 경로를 확인하세요.",
-					"프로젝트 적용 시 원본을 _ant에 백업하고 현재 폴더의 아래 소스 파일을 변환합니다.",
-					options.mode == Project.Mode.SKIP ? "검증 안 함  ·  지금은 소스를 변경하지 않습니다." : "검증 단계에서는 임시 사본만 변경합니다.",
-					EncodingSummary(p)};
-			return JOptionPane.showOptionDialog(this, content, p.name + " 인코딩 변환 확인", JOptionPane.DEFAULT_OPTION,
+			current.setText(title + "  " + p.name);
+			String[] buttons = {allow, "건너뛰기"};
+			return JOptionPane.showOptionDialog(this, content.get(), p.name + " " + title, JOptionPane.DEFAULT_OPTION,
 					JOptionPane.QUESTION_MESSAGE, null, buttons, buttons[1]) == 0;
 		});
 		SwingUtilities.invokeLater(choice);
@@ -824,7 +853,7 @@ public final class AmazingAnt extends JFrame {
 				for (Project p : list) {
 					Safe.Check();
 					SwingUtilities.invokeLater(() -> current.setText(Action() + " 중  " + p.name));
-					builds.Verify(p, this::ApproveEncoding);
+					builds.Verify(p, this::ApproveEncoding, this::ApproveEclipse, this::ApproveFactory);
 					output.accept(p.name + "  " + p.Status() + "  " + p.reason);
 					Step(p.name, ++i, list.size(), p.Ready());
 				}
@@ -890,11 +919,10 @@ public final class AmazingAnt extends JFrame {
 	}
 
 	private static JScrollPane Text(String value) {
-		return Text(value, 25, 82);
+		return Text(new JTextArea(Safe.Redact(value), 25, 82));
 	}
 
-	private static JScrollPane Text(String value, int rows, int columns) {
-		JTextArea area = new JTextArea(Safe.Redact(value), rows, columns);
+	private static JScrollPane Text(JTextArea area) {
 		area.setMargin(new Insets(10, 10, 10, 10));
 		area.setEditable(false);
 		area.setCaretPosition(0);
@@ -931,8 +959,29 @@ public final class AmazingAnt extends JFrame {
 		tabs.addTab("소스 인코딩", Text(p.charset.Summary() + (p.result == null || p.result.encodings.isEmpty()
 				? "" : "\n\nJAR 소스 인코딩 차이\n" + String.join("\n", p.result.encodings))));
 		StringJoiner libs = new StringJoiner("\n\n");
-		p.libraries.forEach(l -> libs.add(l.toString()));
-		tabs.addTab("라이브러리", Text(String.join("\n", p.conflicts) + "\n\n" + libs));
+		String eclipse = p.eclipse.Summary();
+		if (!eclipse.isEmpty()) {
+			libs.add(eclipse);
+		}
+		if (!p.conflicts.isEmpty()) {
+			libs.add(Safe.Redact(String.join("\n", p.conflicts)));
+		}
+		p.libraries.forEach(l -> libs.add(Safe.Redact(l.toString())));
+		tabs.addTab("라이브러리", Text(new JTextArea(libs.toString(), 25, 82)));
+		String factory = p.factory.Summary(), launch = p.launch.Summary();
+		StringJoiner eclipseSettings = new StringJoiner("\n\n");
+		if (!factory.isEmpty()) {
+			eclipseSettings.add(factory);
+			if (!p.factory.jars.isEmpty()) {
+				eclipseSettings.add("컴파일 시 프로세서 실행  " + (p.factoryApproved ? "승인" : "미승인"));
+			}
+		}
+		if (!launch.isEmpty()) {
+			eclipseSettings.add(launch).add("검증 시에는 실행하지 않습니다. 적용 후 gradle --offline <작업명>으로 직접 실행하세요.");
+		}
+		if (eclipseSettings.length() > 0) {
+			tabs.addTab("Eclipse 설정", Text(eclipseSettings.toString()));
+		}
 		tabs.addTab("build.gradle", Text(p.script + "\n// settings.gradle\n" + p.settings));
 		tabs.addTab("Ant 로그", Text(p.ant + "\n" + p.antLog));
 		tabs.addTab("Gradle 로그", Text(p.gradleLog));

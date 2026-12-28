@@ -15,7 +15,7 @@ final class Libraries {
 		long size;
 		String hash = "", group = "", artifact = "", version = "", evidence = "", status = "정상";
 		String manifest = "";
-		boolean used;
+		boolean used, processor;
 		Library(String path) {
 			this.path = path;
 		}
@@ -25,7 +25,7 @@ final class Libraries {
 		}
 
 		public String toString() {
-			return path + (used ? " [클래스패스]" : "") + "  " + size + " bytes  " + status
+			return path + (used ? " [클래스패스]" : "") + (processor ? " [프로세서 경로]" : "") + "  " + size + " bytes  " + status
 					+ "\n" + Key() + ":" + version + "  " + evidence + "\nSHA-256  " + hash + "\n" + manifest;
 		}
 	}
@@ -101,8 +101,10 @@ final class Libraries {
 	}
 
 	static void Scan(Project project) throws IOException {
-		// lib 하위의 JAR도 분석하되 Ant 클래스패스에 없는 파일은 Gradle 의존성에 추가하지 않음
+		// lib 전체를 분석하되 Ant와 Eclipse에서 참조한 JAR만 Gradle 의존성으로 사용
 		Set<String> jars = new LinkedHashSet<>(project.classpath);
+		jars.addAll(project.factory.jars);
+		Set<String> processors = new LinkedHashSet<>(), classes = new HashSet<>();
 		Path lib = Safe.Local(project.root, "lib");
 		if (Files.isDirectory(lib)) {
 			try (Stream<Path> paths = Files.walk(lib)) {
@@ -114,18 +116,35 @@ final class Libraries {
 			Safe.Check();
 			Library info = new Library(name);
 			info.used = project.classpath.contains(name);
+			info.processor = project.factory.jars.contains(name);
 			project.libraries.add(info);
-			Path path = Safe.Local(project.root, name);
+			Path path = project.eclipse.copies.getOrDefault(name, Safe.Local(project.root, name));
 			if (!Files.isRegularFile(path)) {
 				info.status = "누락";
 			} else {
 				try {
 					info.size = Files.size(path);
 					Archive jar = Archive.Read(path, true);
+					if (!jar.hash.equals(project.eclipse.hashes.getOrDefault(name, jar.hash))) {
+						throw new IOException("분석 도중 외부 JAR 변경");
+					}
 					info.hash = jar.hash;
 					Metadata(info, jar);
-					if (info.used && (jar.files.containsKey("META-INF/services/javax.annotation.processing.Processor")
+					boolean service = jar.files.containsKey(Archive.PROCESSOR);
+					if (info.processor) {
+						processors.addAll(jar.processors);
+						for (String pathName : jar.files.keySet()) {
+							if (pathName.endsWith(".class")) {
+								classes.add(pathName);
+							}
+						}
+						if (!jar.processors.isEmpty()) {
+							project.factory.Providers(name, jar.processors);
+						}
+					}
+					if ((info.used || info.processor) && (service && !info.processor
 							|| jar.files.containsKey("META-INF/services/com.sun.source.util.Plugin")
+							|| jar.files.containsKey("META-INF/services/com.sun.mirror.apt.AnnotationProcessorFactory")
 							|| jar.manifest.containsKey("class-path"))) {
 						project.review.add("암시적 의존성 또는 컴파일러 확장 확인 필요 " + name);
 					}
@@ -133,9 +152,13 @@ final class Libraries {
 					info.status = "손상 또는 메타데이터 오류 " + Safe.Error(e);
 				}
 			}
-			if (!"정상".equals(info.status) && info.used) {
+			if (!"정상".equals(info.status) && (info.used || info.processor)) {
 				project.review.add(name + " " + info.status);
 			}
+		}
+		if (!project.factory.jars.isEmpty() && (processors.isEmpty()
+				|| processors.stream().anyMatch(name -> !classes.contains(name.replace('.', '/') + ".class")))) {
+			project.review.add(".factorypath  표준 어노테이션 프로세서 등록 확인 필요");
 		}
 	}
 

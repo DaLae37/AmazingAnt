@@ -52,7 +52,11 @@ final class Project {
 	final List<String> notes = new ArrayList<>(), review = new ArrayList<>(), args = new ArrayList<>();
 	final List<Files> sources = new ArrayList<>(), resources = new ArrayList<>(), contents = new ArrayList<>();
 	final Set<String> classpath = new LinkedHashSet<>();
+	final EclipseClasspath eclipse = new EclipseClasspath();
+	final EclipseFactory factory = new EclipseFactory();
+	final EclipseLaunch launch = new EclipseLaunch();
 	final Set<String> antFiles = new LinkedHashSet<>();
+	final Set<String> eclipseFiles = new LinkedHashSet<>();
 	final Map<String, String> manifest = new LinkedHashMap<>();
 	final List<Libraries.Library> libraries = new ArrayList<>();
 	final List<String> conflicts = new ArrayList<>();
@@ -60,7 +64,7 @@ final class Project {
 	String compileFile;
 	int compileIndex;
 	SourceEncoding charset = new SourceEncoding("", "");
-	boolean checked = true, skipped, verified, strict, encodingApproved;
+	boolean checked = true, skipped, verified, strict, encodingApproved, eclipseApproved, factoryApproved;
 	Path appliedPath, backupPath;
 	String ant = "대기", gradle = "대기", applied = "대기", reason = "";
 	String antLog = "", gradleLog = "", antFailure = "", gradleFailure = "", verifiedFingerprint = "";
@@ -77,7 +81,11 @@ final class Project {
 
 	boolean Ready() {
 		return (skipped || verified) && !verifiedFingerprint.isEmpty() && Analyzed()
-				&& (charset.changes.isEmpty() || encodingApproved);
+				&& (charset.changes.isEmpty() || encodingApproved) && Approved();
+	}
+
+	boolean Approved() {
+		return (!eclipse.NeedsApproval() || eclipseApproved) && (factory.jars.isEmpty() || factoryApproved);
 	}
 
 	String Analysis() {
@@ -116,7 +124,7 @@ final class Project {
 	}
 
 	void Reset() {
-		verified = skipped = encodingApproved = strict = false;
+		verified = skipped = encodingApproved = eclipseApproved = factoryApproved = strict = false;
 		result = null;
 		reason = antLog = gradleLog = antFailure = gradleFailure = verifiedFingerprint = "";
 		ant = gradle = "대기";
@@ -126,12 +134,19 @@ final class Project {
 	}
 
 	String Summary() {
+		StringJoiner eclipseInfo = new StringJoiner("\n", "\n", "").setEmptyValue("");
+		for (String info : Arrays.asList(eclipse.Summary(), factory.Summary(), launch.Summary())) {
+			if (!info.isEmpty()) {
+				eclipseInfo.add(info);
+			}
+		}
 		return root + "\nTarget  " + target + "\nJAR  " + jar + "\n컴파일 출력  " + classes
 				+ "\n소스  " + sources + "\nsource / target / release  " + source + " / " + level + " / " + release
 				+ "\ndebug / debuglevel / fork  " + debug + " / " + debugLevel + " / " + fork
 				+ "\ndeprecation / nowarn  " + deprecation + " / " + nowarn
 				+ "\nAnt 인코딩  " + (encoding.isEmpty() ? "미지정" : encoding) + "\n컴파일 인코딩  " + charset.target
 				+ "\n컴파일러 인수  " + args + "\n클래스패스  " + classpath
+				+ eclipseInfo
 				+ "\n리소스  " + resources + "\nJAR 내용  " + contents + "\nManifest  " + manifest
 				+ "\n\n" + String.join("\n", notes) + "\n" + String.join("\n", review);
 	}

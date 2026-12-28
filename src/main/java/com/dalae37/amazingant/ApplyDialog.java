@@ -22,8 +22,18 @@ final class ApplyDialog extends JDialog {
 		top.add(Label("프로젝트 " + selected.size() + "개를 백업하고 현재 폴더를 Gradle로 전환합니다.", 15, INK, true),
 				BorderLayout.NORTH);
 		int changes = selected.stream().mapToInt(p -> p.charset.changes.size()).sum();
-		top.add(Label(changes == 0 ? "아래 Ant 설정을 삭제하고 build.gradle과 settings.gradle을 생성합니다."
-				: "Java 소스 " + changes + "개의 인코딩을 변환하고 아래 Ant 설정을 Gradle 설정으로 교체합니다.", 13, INK, false));
+		int jars = selected.stream().mapToInt(p -> p.eclipse.copies.size()).sum();
+		boolean eclipse = selected.stream().anyMatch(p -> !p.eclipseFiles.isEmpty());
+		boolean tasks = selected.stream().anyMatch(p -> !p.factory.jars.isEmpty() || !p.launch.Summary().isEmpty());
+		StringJoiner actions = new StringJoiner("  ·  ");
+		if (jars > 0) {
+			actions.add("외부 JAR " + jars + "개를 lib에 복사");
+		}
+		if (changes > 0) {
+			actions.add("Java 소스 " + changes + "개 인코딩 변환");
+		}
+		actions.add(actions.length() > 0 ? "Ant 설정을 Gradle 설정으로 교체" : "아래 Ant 설정을 삭제하고 build.gradle과 settings.gradle을 생성합니다.");
+		top.add(Label(actions.toString(), 13, INK, false));
 		if (selected.stream().anyMatch(p -> p.skipped)) {
 			top.add(Label("검증 안 함  ·  빌드 성공 여부와 JAR 일치 여부를 확인하지 않았습니다.", 14,
 					new Color(174, 60, 35), true), BorderLayout.SOUTH);
@@ -36,9 +46,10 @@ final class ApplyDialog extends JDialog {
 		preview.setEditable(false);
 		preview.setMargin(new Insets(10, 12, 10, 12));
 		preview.setLineWrap(true);
-		preview.setRows(Math.min(14, selected.size() * 7 + (changes == 0 ? 0 : 2 + changes)));
+		preview.setRows(Math.min(14, selected.size() * 7 + (eclipse ? 1 : 0) + (tasks ? 4 : 0)
+				+ (changes == 0 ? 0 : 2 + changes) + (jars == 0 ? 0 : 2 + jars * 2)));
 		preview.setColumns(60);
-		preview.getAccessibleContext().setAccessibleName("프로젝트별 백업 경로, 삭제할 Ant 설정과 변환할 소스");
+		preview.getAccessibleContext().setAccessibleName("프로젝트별 백업 경로, 삭제할 Ant 및 Eclipse 설정, 외부 JAR, 프로세서, 실행 작업과 변환할 소스");
 		JScrollPane paths = new JScrollPane(preview);
 		paths.setBorder(BorderFactory.createLineBorder(LINE));
 		body.add(paths);
@@ -72,10 +83,27 @@ final class ApplyDialog extends JDialog {
 			protected String doInBackground() {
 				StringJoiner text = new StringJoiner("\n\n");
 				for (Project p : selected) {
-					text.add(p.name + "\n현재 폴더    " + p.root + "\nAnt 백업     " + AntBackup.Next(p)
-							+ "\n삭제할 설정    " + String.join(", ", p.antFiles)
-							+ (p.charset.details.isEmpty() ? "" : "\n변환할 소스    " + p.charset.changes.size() + "개\n"
-									+ String.join("\n", p.charset.details)));
+					StringJoiner lines = new StringJoiner("\n");
+					lines.add(p.name).add("현재 폴더    " + p.root).add("Ant 백업     " + AntBackup.Next(p))
+							.add("삭제할 Ant 설정    " + String.join(", ", p.antFiles));
+					if (!p.eclipseFiles.isEmpty()) {
+						lines.add("백업 후 현재 폴더에서 삭제할 Eclipse 설정    " + String.join(", ", p.eclipseFiles));
+					}
+					if (!p.eclipse.copies.isEmpty()) {
+						lines.add("복사할 외부 JAR    " + p.eclipse.copies.size() + "개");
+						p.eclipse.copies.forEach((name, file) -> lines.add(file + "  →  " + name));
+					}
+					if (!p.factory.jars.isEmpty()) {
+						lines.add("Gradle 컴파일 시 실행할 프로세서    " + String.join(", ", p.factory.jars));
+					}
+					String launch = p.launch.Summary();
+					if (!launch.isEmpty()) {
+						lines.add("적용 후 직접 실행할 Gradle 작업 (자동 실행 안 함)").add(Safe.Redact(launch));
+					}
+					if (!p.charset.details.isEmpty()) {
+						lines.add("변환할 소스    " + p.charset.changes.size() + "개").add(String.join("\n", p.charset.details));
+					}
+					text.add(lines.toString());
 				}
 				return text.toString();
 			}

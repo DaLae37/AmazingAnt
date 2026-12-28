@@ -145,6 +145,233 @@ public final class IntegrationChecks {
 				.replace("<javac ", "<javac classpathref='deps' "));
 	}
 
+	private static void EclipseAnalysis(Path parent, Path external) throws Exception {
+		Path root = parent.resolve("check"), file = root.resolve(".classpath");
+		Fixtures.SourceJar(root);
+		UnitChecks.Write(parent.resolve("shared/broken.jar"), "broken");
+		UnitChecks.Library(parent.resolve(".git/protected.jar"), "1");
+		UnitChecks.Jar(parent.resolve("shared/processor.jar"),
+				Collections.singletonMap("META-INF/services/javax.annotation.processing.Processor", new byte[]{1}), false);
+		for (String name : Arrays.asList("../shared/missing.jar", "../shared/broken.jar", "../.git/protected.jar", "../shared/processor.jar",
+				"../shared/../shared/support.jar", "//server/share/support.jar", "file:///shared/support.jar")) {
+			UnitChecks.Write(file, "<classpath><classpathentry kind='lib' path='" + name + "'/></classpath>");
+			Project p = AntAnalyzer.Analyze(root, "");
+			Check(!p.Analyzed() && p.script.isEmpty(), name + " 확인 필요");
+		}
+		UnitChecks.Write(file, "<!DOCTYPE classpath><classpath/>");
+		Check(!AntAnalyzer.Analyze(root, "").Analyzed(), ".classpath DOCTYPE 차단");
+		UnitChecks.Write(parent.resolve("shared/.project"), "<projectDescription><name>shared</name></projectDescription>");
+		UnitChecks.Write(file, "<classpath><classpathentry kind='lib' path='/shared/support.jar'/></classpath>");
+		Project workspace = AntAnalyzer.Analyze(root, "");
+		Check(workspace.Analyzed() && workspace.eclipse.copies.equals(Collections.singletonMap("lib/support.jar", external)),
+				workspace.Summary());
+		UnitChecks.Library(parent.resolve("other/support.jar"), "2");
+		UnitChecks.Write(file, "<classpath><classpathentry kind='lib' path='../shared/support.jar'/>"
+				+ "<classpathentry kind='lib' path='../other/support.jar'/></classpath>");
+		Check(!AntAnalyzer.Analyze(root, "").Analyzed(), "서로 다른 외부 JAR 이름 충돌");
+
+		// 같은 이름의 JAR이 이미 있으면 해시가 일치하는 경우에만 그대로 사용
+		UnitChecks.Write(file, "<classpath><classpathentry kind='lib' path='../shared/support.jar'/></classpath>");
+		Path local = UnitChecks.Library(root.resolve("lib/support.jar"), "1");
+		String hash = Safe.Hash(local);
+		Check(!AntAnalyzer.Analyze(root, "").Analyzed() && hash.equals(Safe.Hash(local)), "기존 동명 JAR 충돌");
+		Files.delete(local);
+		Files.copy(external, local);
+		Project reuse = AntAnalyzer.Analyze(root, "");
+		Check(reuse.Analyzed() && reuse.eclipse.copies.isEmpty() && reuse.classpath.equals(Collections.singleton("lib/support.jar")),
+				reuse.Summary());
+	}
+
+	// Ant 클래스패스가 비어 있고 인코딩 변환도 없는 프로젝트에서 Eclipse JAR만으로 컴파일
+	private static void EclipseOnly(Path parent) throws Exception {
+		Path root = parent.resolve("empty"), build = root.resolve("build.xml");
+		Fixtures.SourceJar(root);
+		UnitChecks.Write(build, new String(Safe.Read(build), StandardCharsets.UTF_8).replace("<javac ", "<javac classpath=\"\" "));
+		UnitChecks.Write(root.resolve("src/GetSystemInfo.java"), "import support.Access;\npublic class GetSystemInfo { Access value; }\n");
+		UnitChecks.Write(root.resolve(".classpath"), "<classpath><classpathentry kind='lib' path='../shared/support.jar'/></classpath>");
+		Project p = AntAnalyzer.Analyze(root, "");
+		try (Builds builds = new Builds(Options(), s -> {})) {
+			builds.Verify(p, null, project -> true);
+		}
+		Check(p.verified && p.result.classpath.contains("Ant 실행 [lib/support.jar]")
+				&& p.result.classpath.contains("Gradle 실행 [lib/support.jar]"), p.reason + "\n" + p.antLog + "\n" + p.gradleLog);
+		Check(!Files.exists(root.resolve("lib")) && p.fingerprint.equals(Safe.Snapshot(root, null)), "검증 중 lib 생성 금지");
+		Apply.Run(p, false, false);
+		Check(root.equals(p.appliedPath) && Files.isRegularFile(root.resolve("lib/support.jar"))
+				&& !Files.exists(p.backupPath.resolve("lib")) && !Files.exists(root.resolve(".classpath"))
+				&& p.fingerprint.equals(Safe.Snapshot(p.backupPath, null)), p.ApplyDetail());
+		System.out.println("빈 Ant 클래스패스 및 Eclipse 단독 의존성 빌드와 신규 lib 생성 통과");
+	}
+
+	private static void EclipseChecks(Path parent) throws Exception {
+		Path root = parent.resolve("app"), shared = parent.resolve("shared");
+		Fixtures.Create(root, parent.resolve("unused"));
+		Dependencies(root, parent.resolve("compiler"));
+		Path source = UnitChecks.Write(shared.resolve("Access.java"),
+				"package support; public class Access { public static int n() { return 37; } }");
+		Check(ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", shared.toString(), source.toString()) == 0, "외부 JAR 준비");
+		Path external = UnitChecks.Jar(shared.resolve("support.jar"),
+				Collections.singletonMap("support/Access.class", Safe.Read(shared.resolve("support/Access.class"))), false);
+		EclipseAnalysis(parent, external);
+		EclipseOnly(parent);
+		UnitChecks.Write(root.resolve("src/GetSystemInfo.java"), "import support.Access;\n"
+				+ "public class GetSystemInfo { public static int value() { return Access.n() + Tool.n(); } }\n");
+		Fixtures.Legacy(root.resolve("src/Legacy.java"), "MS949");
+		UnitChecks.Jar(root.resolve("vendor/local.jar"), Collections.singletonMap("local.txt", new byte[]{1}), false);
+		String absolute = external.toString().replace('\\', '/').replace("&", "&amp;").replace("'", "&apos;");
+		Path file = UnitChecks.Write(root.resolve(".classpath"), "<classpath>\n"
+				+ "\t<classpathentry kind='src' path='src'/>\n"
+				+ "\t<classpathentry kind='con' path='org.eclipse.jdt.launching.JRE_CONTAINER'/>\n"
+				+ "\t<classpathentry kind='lib' path='lib/tools-1.jar'/>\n"
+				+ "\t<classpathentry kind='lib' path='vendor/local.jar'/>\n"
+				+ "\t<classpathentry kind='lib' path='" + absolute + "'/>\n"
+				+ "\t<classpathentry kind='lib' path='../shared/support.jar'/>\n"
+				+ "\t<classpathentry kind='output' path='build/classes'/>\n</classpath>");
+		UnitChecks.Write(root.resolve(".project"), "<projectDescription><name>app</name></projectDescription>");
+		UnitChecks.Write(root.resolve(".settings/jdt/compiler.prefs"), "eclipse.preferences.version=1\n");
+		Files.createDirectories(root.resolve(".settings/jdt/empty"));
+		// 하위 프로젝트의 Eclipse 설정과 변환 대상이 아닌 파일은 그대로 유지
+		Path child = root.resolve("child");
+		UnitChecks.Write(child.resolve(".project"), "<projectDescription><name>child</name></projectDescription>");
+		UnitChecks.Write(child.resolve(".classpath"), "<classpath/>");
+		UnitChecks.Write(child.resolve(".settings/org.eclipse.jdt.core.prefs"), "eclipse.preferences.version=1\n");
+		UnitChecks.Write(child.resolve(".factorypath"), "<factorypath/>");
+		UnitChecks.Write(child.resolve("Child.launch"), "<launchConfiguration type='child'/>");
+		Path other = UnitChecks.Write(root.resolve(".editorconfig"), "root = true\n");
+		String nested = Safe.Snapshot(child, null), keep = Safe.Hash(other);
+		String before = Safe.Snapshot(root, null), hash = Safe.Hash(external);
+		Project p = AntAnalyzer.Analyze(root, "");
+		List<String> expected = Arrays.asList("lib/extra-1.jar", "lib/tools-1.jar", "vendor/local.jar", "lib/support.jar");
+		Check(p.Analyzed() && p.eclipse.NeedsApproval() && new ArrayList<>(p.classpath).equals(expected)
+				&& new ArrayList<>(p.eclipse.added).equals(expected.subList(2, 4))
+				&& p.eclipse.copies.equals(Collections.singletonMap("lib/support.jar", external)), p.Summary());
+		Check(p.script.contains("implementation files(") && p.script.contains("'lib/support.jar'")
+				&& !p.script.contains("shared/") && !p.script.contains("shared\\"), p.script);
+
+		Project.Options skip = Options();
+		skip.mode = Project.Mode.SKIP;
+		try (Builds builds = new Builds(skip, s -> {})) {
+			builds.Verify(p, q -> true);
+			Check(!p.Ready() && !p.eclipseApproved, "검증 생략 시에도 Eclipse JAR 승인 필요");
+			builds.Verify(p, q -> true, q -> true);
+			Check(p.Ready() && p.skipped && p.eclipseApproved, p.reason);
+			byte[] original = Safe.Read(external);
+			UnitChecks.Library(external, "2");
+			Apply.Run(p, true, false);
+			Check(!p.Ready() && p.appliedPath == null && before.equals(Safe.Snapshot(root, null)), "외부 JAR 변경 후 적용 차단");
+			builds.Verify(p, q -> true, q -> true);
+			Check(!p.Ready(), "분석 후 변경된 외부 JAR 승인 차단");
+			Files.write(external, original);
+		}
+
+		p = AntAnalyzer.Analyze(root, "");
+		Path copy = root.resolve("lib/support.jar");
+		try (Builds builds = new Builds(Options(), s -> {})) {
+			builds.Verify(p, q -> true, q -> false);
+			Check(!p.Ready() && !p.eclipseApproved && p.antLog.isEmpty() && p.gradleLog.isEmpty(), "미승인 JAR 빌드 차단");
+			builds.Verify(p, q -> true, q -> true);
+			Check(p.verified && p.encodingApproved && p.eclipseApproved && p.ant.equals("성공") && p.gradle.equals("성공"),
+					p.reason + "\n" + p.antLog + "\n" + p.gradleLog);
+			Check(p.result.classpath.contains("Ant 실행 " + expected) && p.result.classpath.contains("Gradle 실행 " + expected),
+					p.result.classpath);
+			Check(before.equals(Safe.Snapshot(root, null)) && hash.equals(Safe.Hash(external)), "검증 중 원본 변경");
+			Apply.Run(p, false, false);
+			Check(root.equals(p.appliedPath) && parent.resolve("app_ant").equals(p.backupPath)
+					&& before.equals(Safe.Snapshot(p.backupPath, null)) && hash.equals(Safe.Hash(copy))
+					&& hash.equals(Safe.Hash(external)), p.ApplyDetail());
+			Check(Files.notExists(file) && Files.notExists(root.resolve(".project")) && Files.notExists(root.resolve(".settings"))
+					&& Files.isDirectory(p.backupPath.resolve(".settings/jdt/empty")), "Eclipse 설정 백업 후 현재 폴더에서 제거");
+			Check(nested.equals(Safe.Snapshot(child, null)) && keep.equals(Safe.Hash(other)), "하위 프로젝트 및 기타 설정 보존");
+			// 적용 후에는 Eclipse에서 참조하던 외부 파일이 없어도 Gradle 단독 빌드가 가능해야 함
+			Files.delete(external);
+			builds.Run(false, root, p);
+		}
+		Path jar = root.resolve("build-gradle/libs/hello.jar");
+		try (java.net.URLClassLoader loader = new java.net.URLClassLoader(new java.net.URL[]{jar.toUri().toURL(),
+				copy.toUri().toURL(), root.resolve("lib/tools-1.jar").toUri().toURL()}, null)) {
+			Check(Integer.valueOf(44).equals(loader.loadClass("GetSystemInfo").getMethod("value").invoke(null)), "Ant와 Eclipse 의존성 실행");
+		}
+		for (String type : Arrays.asList("json", "csv")) {
+			Path report = parent.resolve("eclipse." + type);
+			Report.Save(report, Collections.singletonList(p));
+			String text = new String(Safe.Read(report), StandardCharsets.UTF_8);
+			Check(text.contains("lib/support.jar") && text.contains(hash) && text.contains("Eclipse JAR 승인") && text.contains("복사한 JAR")
+					&& text.contains("삭제한 Eclipse 설정") && text.contains(".project") && text.contains(".settings"), text);
+		}
+		System.out.println("Eclipse 외부 JAR 승인, Ant 의존성 유지, 혼합 소스 검증, Eclipse 설정 백업·제거 및 외부 경로 없이 Gradle 재빌드·실행 통과");
+	}
+
+	private static void FactoryLaunch(Path parent) throws Exception {
+		Path root = parent.resolve("demo");
+		Fixtures.SourceJar(root);
+		Path external = Fixtures.Processor(parent.resolve("processor"));
+		String absolute = external.toString().replace('\\', '/').replace("&", "&amp;").replace("'", "&apos;");
+		Path factory = UnitChecks.Write(root.resolve(".factorypath"), "<factorypath>\n"
+				+ "\t<factorypathentry kind='EXTJAR' enabled='true' runInBatchMode='false' id='" + absolute + "'/>\n"
+				+ "</factorypath>\n");
+		UnitChecks.Write(root.resolve(".settings/org.eclipse.jdt.core.prefs"), "eclipse.preferences.version=1\n"
+				+ "org.eclipse.jdt.core.compiler.processAnnotations=enabled\n");
+		UnitChecks.Write(root.resolve(".settings/org.eclipse.jdt.apt.core.prefs"), "eclipse.preferences.version=1\n"
+				+ "org.eclipse.jdt.apt.aptEnabled=true\norg.eclipse.jdt.apt.processorOptions/demoFlag=ok\n");
+		Path launch = UnitChecks.Write(root.resolve("launches/Demo.launch"),
+				"<launchConfiguration type='org.eclipse.jdt.launching.localJavaApplication'>\n"
+				+ "\t<stringAttribute key='org.eclipse.jdt.launching.MAIN_TYPE' value='Version'/>\n"
+				+ "\t<stringAttribute key='org.eclipse.jdt.launching.PROGRAM_ARGUMENTS' value='\"two words\" last'/>\n"
+				+ "\t<stringAttribute key='org.eclipse.jdt.launching.VM_ARGUMENTS' value='-Ddemo.flag=on'/>\n"
+				+ "\t<stringAttribute key='org.eclipse.jdt.launching.WORKING_DIRECTORY' value='${project_loc}/work'/>\n"
+				+ "\t<mapAttribute key='org.eclipse.debug.core.environmentVariables'>\n"
+				+ "\t\t<mapEntry key='DEMO_MODE' value='test'/>\n\t</mapAttribute>\n</launchConfiguration>\n");
+		UnitChecks.Write(root.resolve("work/marker.txt"), "work");
+		// 생성된 클래스가 없으면 컴파일할 수 없고 프로세서 옵션이 다르면 출력값이 달라짐
+		UnitChecks.Write(root.resolve("src/Version.java"), "public class Version {\n"
+				+ "\tpublic static void main(String[] args) {\n"
+				+ "\t\tSystem.out.println(\"RUN_DEMO=\" + generated.Answer.value() + \"|\" + java.util.Arrays.toString(args)\n"
+				+ "\t\t\t\t+ \"|\" + System.getProperty(\"demo.flag\") + \"|\" + System.getenv(\"DEMO_MODE\")\n"
+				+ "\t\t\t\t+ \"|\" + new java.io.File(\"marker.txt\").isFile());\n"
+				+ "\t}\n}\n");
+		String before = Safe.Snapshot(root, null), hash = Safe.Hash(external);
+		Project p = AntAnalyzer.Analyze(root, "");
+		Check(p.Analyzed() && p.factory.jars.contains("lib/generator.jar") && !p.classpath.contains("lib/generator.jar")
+				&& p.eclipseFiles.containsAll(Arrays.asList(".factorypath", ".settings", "launches/Demo.launch")), p.Summary());
+		Check(p.script.contains("annotationProcessor") && p.script.contains("runDemo") && !p.script.contains(absolute), p.script);
+		try (Builds builds = new Builds(Options(), s -> {})) {
+			builds.Verify(p, q -> true, q -> true, q -> false);
+			Check(!p.Ready() && !p.factoryApproved && p.antLog.isEmpty() && p.gradleLog.isEmpty(), "미승인 프로세서 빌드 차단");
+			builds.Verify(p, q -> true, q -> true, q -> true);
+			Check(p.verified && p.factoryApproved && p.ant.equals("성공") && p.gradle.equals("성공"),
+					p.reason + "\n" + p.antLog + "\n" + p.gradleLog);
+			Check(p.result.files.stream().anyMatch(line -> line.contains("  generated/Answer.class  ")), p.result.Summary());
+			Check(!p.gradleLog.contains("RUN_DEMO=") && !p.antLog.contains("RUN_DEMO="), "검증 중 실행 구성 자동 실행");
+			Check(before.equals(Safe.Snapshot(root, null)), "프로세서 검증 중 원본 변경");
+			Apply.Run(p, false, false);
+			Check(root.equals(p.appliedPath) && parent.resolve("demo_ant").equals(p.backupPath)
+					&& before.equals(Safe.Snapshot(p.backupPath, null)) && hash.equals(Safe.Hash(root.resolve("lib/generator.jar")))
+					&& hash.equals(Safe.Hash(external)), p.ApplyDetail());
+			Check(Files.notExists(factory) && Files.notExists(launch) && Files.notExists(root.resolve(".settings")),
+					"프로세서 및 실행 설정 백업 후 현재 폴더에서 제거");
+			// 전환한 프로젝트의 로컬 JAR만 사용해 빌드한 후 테스트용 실행 구성을 직접 호출
+			Files.delete(external);
+			try {
+				builds.Run(false, root, p);
+				Check(!p.gradleLog.contains("RUN_DEMO="), "Gradle 빌드 중 실행 구성 자동 실행");
+				Archive jar = Archive.Read(root.resolve("build-gradle/libs/app.jar"), false);
+				Check(jar.files.containsKey("generated/Answer.class"), jar.order);
+				builds.Run("runDemo", root, p);
+			} catch (IOException e) {
+				throw new AssertionError(p.gradleLog, e);
+			}
+			Check(p.gradleLog.contains("RUN_DEMO=37|[two words, last]|on|test|true"), p.gradleLog);
+		}
+		for (String type : Arrays.asList("json", "csv")) {
+			Path report = parent.resolve("factory." + type);
+			Report.Save(report, Collections.singletonList(p));
+			String text = new String(Safe.Read(report), StandardCharsets.UTF_8);
+			Check(text.contains(".factorypath") && text.contains("lib/generator.jar") && text.contains(hash)
+					&& text.contains("launches/Demo.launch") && text.contains("runDemo"), text);
+		}
+		System.out.println("프로세서 승인 및 소스 생성, Eclipse 설정 백업·제거, Gradle 재빌드 및 실행 구성 확인 통과");
+	}
+
 	static Path Baseline(Path root, Path temp, Project.Options options) throws Exception {
 		Path work = temp.resolve("independent");
 		Safe.Snapshot(root, work);
@@ -330,6 +557,14 @@ public final class IntegrationChecks {
 		Distribution();
 		Path temp = Files.createTempDirectory("AmazingAnt-test-").toRealPath();
 		try {
+			FactoryLaunch(temp.resolve("factory"));
+			if (args.length == 1 && args[0].equals("factory")) {
+				return;
+			}
+			EclipseChecks(temp.resolve("Eclipse JAR"));
+			if (args.length == 1 && args[0].equals("eclipse")) {
+				return;
+			}
 			EncodingChecks(temp);
 			SkipChecks(temp.resolve("검증 생략"));
 			ProcessChecks(temp);

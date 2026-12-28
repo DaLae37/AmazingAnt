@@ -85,7 +85,7 @@ final class Builds implements AutoCloseable {
 		return path;
 	}
 
-	private List<String> Tool(boolean ant, Path work, Project p) throws IOException {
+	private List<String> Tool(boolean ant, Path work, Project p, String task) throws IOException {
 		Path jdk = Paths.get(options.jdk).toRealPath();
 		if (!Files.isRegularFile(jdk.resolve(WINDOWS ? "bin/javac.exe" : "bin/javac"))) {
 			throw new IOException("JDK 설치 경로 확인 필요");
@@ -137,7 +137,7 @@ final class Builds implements AutoCloseable {
 					"    }", "}"), StandardCharsets.UTF_8);
 			Collections.addAll(command, "-cp", launcher.toString(), "org.gradle.launcher.GradleMain",
 					"--offline", "--no-daemon", "--console=plain", "--max-workers=2",
-					"-Dorg.gradle.java.installations.auto-download=false", "--init-script", init.toString(), "jar");
+					"-Dorg.gradle.java.installations.auto-download=false", "--init-script", init.toString(), task);
 		}
 		return command;
 	}
@@ -191,8 +191,17 @@ final class Builds implements AutoCloseable {
 	}
 
 	void Run(boolean ant, Path work, Project p) throws IOException {
+		Run(ant ? null : "jar", work, p);
+	}
+
+	// 검증에서는 jar만 호출. JavaExec 작업은 사용자가 별도로 실행
+	void Run(String task, Path work, Project p) throws IOException {
 		Safe.Check();
-		ProcessBuilder builder = new ProcessBuilder(Tool(ant, work, p)).directory(work.toFile()).redirectErrorStream(true);
+		if (!p.Approved()) {
+			throw new IOException("Eclipse 의존성 또는 어노테이션 프로세서 미승인");
+		}
+		boolean ant = task == null;
+		ProcessBuilder builder = new ProcessBuilder(Tool(ant, work, p, task)).directory(work.toFile()).redirectErrorStream(true);
 		Map<String, String> env = builder.environment();
 		// 사용자 환경에 설정된 JVM 옵션이나 Gradle 초기화 스크립트가 검증에 영향을 주지 않도록 분리
 		env.keySet().removeIf(key -> !Arrays.asList("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR",
@@ -254,7 +263,10 @@ final class Builds implements AutoCloseable {
 			}
 			next = value.equals("-classpath");
 		}
-		p.result.classpath = "Ant 명시 " + expected + " / Ant 실행 " + (next ? ant : "확인 불가") + " / Gradle 실행 " + gradle;
+		List<String> original = new ArrayList<>(expected);
+		original.removeAll(p.eclipse.added);
+		p.result.classpath = "Ant 명시 " + original + (p.eclipse.added.isEmpty() ? "" : " / Eclipse 추가 " + p.eclipse.added)
+				+ " / Ant 실행 " + (next ? ant : "확인 불가") + " / Gradle 실행 " + gradle;
 		if (!expected.equals(gradle) || next && !ant.equals(gradle)) {
 			p.result.types.add("라이브러리 불일치");
 			p.result.differences.add(p.result.classpath);
@@ -296,6 +308,14 @@ final class Builds implements AutoCloseable {
 	}
 
 	void Verify(Project p, Predicate<Project> approveEncoding) {
+		Verify(p, approveEncoding, null);
+	}
+
+	void Verify(Project p, Predicate<Project> approveEncoding, Predicate<Project> approveEclipse) {
+		Verify(p, approveEncoding, approveEclipse, null);
+	}
+
+	void Verify(Project p, Predicate<Project> approveEncoding, Predicate<Project> approveEclipse, Predicate<Project> approveFactory) {
 		p.Reset();
 		p.strict = options.mode == Project.Mode.BUILD && options.strict;
 		Path temp = null;
@@ -303,6 +323,23 @@ final class Builds implements AutoCloseable {
 			if (!p.Analyzed() || p.script.isEmpty()) {
 				throw new IOException("수동 검토 필요 " + (p.charset.errors.isEmpty() ? p.review : p.charset.errors));
 			}
+			if (p.eclipse.NeedsApproval()) {
+				if (approveEclipse == null || !approveEclipse.test(p)) {
+					throw new IOException("Eclipse JAR 사용 미승인");
+				}
+				Safe.Check();
+				p.eclipseApproved = true;
+				log.accept(p.name + "  Eclipse JAR 사용 승인  추가 " + p.eclipse.added.size() + "개 / 복사 " + p.eclipse.libraryCopies + "개");
+			}
+			if (!p.factory.jars.isEmpty()) {
+				if (approveFactory == null || !approveFactory.test(p)) {
+					throw new IOException("어노테이션 프로세서 사용 미승인");
+				}
+				Safe.Check();
+				p.factoryApproved = true;
+				log.accept(p.name + "  어노테이션 프로세서 경로 승인  " + p.factory.jars.size() + "개");
+			}
+			p.eclipse.Check();
 			if (!p.charset.changes.isEmpty()) {
 				if (approveEncoding == null || !approveEncoding.test(p)) {
 					throw new IOException("소스 인코딩 변환 미승인");
@@ -336,6 +373,7 @@ final class Builds implements AutoCloseable {
 				Safe.RemoveTree(Safe.Local(work, name));
 			}
 			// 적용 후와 동일하게 Gradle 사본의 소스를 먼저 변환하고 JAR에도 변환된 소스를 포함
+			p.eclipse.Prepare(p, work);
 			p.charset.ConvertCopy(p, work);
 			Apply.Write(work, p);
 			if (!snapshot.equals(Safe.Snapshot(p.root, antDir))) {
@@ -351,6 +389,7 @@ final class Builds implements AutoCloseable {
 				}
 				Files.createDirectories(classes);
 				Files.deleteIfExists(jar);
+				p.eclipse.Prepare(p, antDir);
 				p.charset.PrepareAnt(p, antDir);
 				Run(true, antDir, p);
 				if (!Files.isRegularFile(jar, LinkOption.NOFOLLOW_LINKS)) {
@@ -377,6 +416,7 @@ final class Builds implements AutoCloseable {
 				p.gradleLog += "\n" + p.gradleFailure;
 				throw e;
 			}
+			p.eclipse.Check();
 			p.result = Comparison.Compare(jar, generated, p.charset);
 			CheckClasspath(p, antDir);
 			if (!snapshot.equals(Safe.Snapshot(p.root, null))) {
