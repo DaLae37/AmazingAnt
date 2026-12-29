@@ -7,6 +7,27 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 final class Report {
+	// 설정 폴더에서 일부 파일만 선택한 경우 해당 파일의 실제 삭제 경로만 기록
+	private static Collection<String> Removed(Project p, Set<String> settings) {
+		if (p.appliedPath == null) {
+			return Collections.emptyList();
+		}
+		if (p.clean == null) {
+			return settings;
+		}
+		List<String> deleted = new ArrayList<>();
+		for (String path : p.clean.selected) {
+			String name = path;
+			while (!settings.contains(name) && name.contains("/")) {
+				name = name.substring(0, name.lastIndexOf('/'));
+			}
+			if (settings.contains(name)) {
+				deleted.add(path);
+			}
+		}
+		return deleted;
+	}
+
 	private static Map<String, Object> Row(Project p) {
 		Map<String, Object> row = new LinkedHashMap<>();
 		row.put("프로젝트명", p.name);
@@ -71,8 +92,11 @@ final class Report {
 		row.put("적용 상태", p.applied);
 		row.put("적용 경로", p.appliedPath == null ? "" : p.appliedPath);
 		row.put("Ant 백업 경로", p.backupPath == null ? "" : p.backupPath);
-		row.put("삭제한 Ant 설정", p.appliedPath == null ? Collections.emptyList() : p.antFiles);
-		row.put("삭제한 Eclipse 설정", p.appliedPath == null ? Collections.emptyList() : p.eclipseFiles);
+		row.put("삭제한 Ant 설정", Removed(p, p.antFiles));
+		row.put("삭제한 Eclipse 설정", Removed(p, p.eclipseFiles));
+		row.put("Clean Project", p.clean != null);
+		row.put("정리한 파일", p.appliedPath == null || p.clean == null ? Collections.emptyList() : p.clean.files);
+		row.put("정리한 폴더", p.appliedPath == null || p.clean == null ? Collections.emptyList() : p.clean.directories);
 		return row;
 	}
 

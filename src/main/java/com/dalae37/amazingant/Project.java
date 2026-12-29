@@ -21,7 +21,7 @@ final class Project {
 	static final class Options {
 		String jdk = System.getProperty("java.home"), ant = "", gradle = "", target = "";
 		int timeout = 300;
-		boolean strict;
+		boolean strict, clean;
 		Mode mode = Mode.BUILD;
 		final Map<String, String> encodings = new HashMap<>();
 
@@ -52,6 +52,7 @@ final class Project {
 	final List<String> notes = new ArrayList<>(), review = new ArrayList<>(), args = new ArrayList<>();
 	final List<Files> sources = new ArrayList<>(), resources = new ArrayList<>(), contents = new ArrayList<>();
 	final Set<String> classpath = new LinkedHashSet<>();
+	final Set<Path> sharedJars = new HashSet<>();
 	final EclipseClasspath eclipse = new EclipseClasspath();
 	final List<String> warnings = new ArrayList<>();
 	final Map<String, Guidance> guidance = new LinkedHashMap<>();
@@ -76,6 +77,7 @@ final class Project {
 	String ant = "대기", gradle = "대기", applied = "대기", reason = "";
 	String antLog = "", gradleLog = "", antFailure = "", gradleFailure = "", verifiedFingerprint = "";
 	Comparison.Result result;
+	CleanProject clean;
 
 	Project(Path root) {
 		this.root = root;
@@ -126,13 +128,13 @@ final class Project {
 	}
 
 	boolean Ready() {
-		return !forced && (skipped && warnings.isEmpty() || verified) && !verifiedFingerprint.isEmpty() && Analyzed()
+		return !forced && (skipped && clean == null && warnings.isEmpty() || verified) && !verifiedFingerprint.isEmpty() && Analyzed()
 				&& (charset.changes.isEmpty() || encodingApproved) && Approved();
 	}
 
 	// 강제 전환도 사본 준비, 사용자 승인과 원본 검사를 통과한 경우에만 허용
 	boolean Forceable() {
-		return appliedPath == null && !verified && !verifiedFingerprint.isEmpty() && Analyzed()
+		return clean == null && appliedPath == null && !verified && !verifiedFingerprint.isEmpty() && Analyzed()
 				&& !script.isEmpty() && !settings.isEmpty() && Approved() && (charset.changes.isEmpty() || encodingApproved)
 				&& (skipped ? !warnings.isEmpty() : result != null || ant.equals("실패") || gradle.equals("실패"));
 	}
@@ -154,7 +156,7 @@ final class Project {
 	}
 
 	String ApplyDetail() {
-		return applied + (appliedPath == null ? "" : "  " + appliedPath)
+		return applied + (clean == null ? "" : "  / " + clean.Summary()) + (appliedPath == null ? "" : "  " + appliedPath)
 				+ (backupPath == null ? "" : "  / Ant 백업  " + backupPath);
 	}
 
@@ -178,6 +180,7 @@ final class Project {
 
 	void Reset() {
 		verified = skipped = encodingApproved = eclipseApproved = factoryApproved = strict = false;
+		clean = null;
 		result = null;
 		reason = antLog = gradleLog = antFailure = gradleFailure = verifiedFingerprint = "";
 		ant = gradle = "대기";

@@ -153,7 +153,21 @@ final class Libraries {
 	static void Conflicts(List<Project> projects) {
 		Map<String, Set<String>> versions = new HashMap<>(), hashes = new HashMap<>();
 		Map<String, Set<Path>> owners = new HashMap<>();
+		Map<Path, Project> roots = new HashMap<>();
 		for (Project project : projects) {
+			roots.put(project.root, project);
+			project.sharedJars.clear();
+		}
+		for (Project project : projects) {
+			// 다른 프로젝트가 참조하는 원본 JAR은 사용자가 그 프로젝트를 선택하지 않아도 유지
+			for (Path jar : project.eclipse.Originals()) {
+				for (Path dir = jar.getParent(); dir != null; dir = dir.getParent()) {
+					Project owner = roots.get(dir);
+					if (owner != null) {
+						owner.sharedJars.add(jar);
+					}
+				}
+			}
 			for (Library lib : project.libraries) {
 				if (lib.hash.isEmpty()) {
 					continue;

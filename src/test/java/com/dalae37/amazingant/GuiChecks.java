@@ -1,6 +1,8 @@
 package com.dalae37.amazingant;
 
 import javax.swing.*;
+import javax.swing.tree.TreePath;
+import java.awt.event.ActionEvent;
 import java.awt.*;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
@@ -8,7 +10,9 @@ import java.io.File;
 import javax.imageio.ImageIO;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 import java.util.concurrent.atomic.*;
@@ -32,6 +36,7 @@ public final class GuiChecks {
 		if (!Boolean.getBoolean("amazingant.preview")) {
 			return;
 		}
+		window.validate();
 		Container content = ((RootPaneContainer)window).getContentPane();
 		BufferedImage preview = new BufferedImage(content.getWidth(), content.getHeight(), BufferedImage.TYPE_INT_RGB);
 		Graphics2D g = preview.createGraphics();
@@ -173,8 +178,9 @@ public final class GuiChecks {
 				java.util.Collections.singletonMap(file, source.replace("가나다", "라마바").getBytes("UTF-8")), false);
 		Path broken = UnitChecks.Write(dir.resolve("손상.jar"), "invalid");
 		SwingUtilities.invokeAndWait(() -> {
+			Check("JAR 비교".equals(app.compare.getText()), "JAR 비교 버튼");
 			app.compare.doClick();
-			Check(panel.isShowing() && !panel.run.isEnabled() && !app.busy, "두 JAR 비교 패널 먼저 열기");
+			Check(panel.isShowing() && !panel.run.isEnabled() && !app.busy, "JAR 비교 패널 먼저 열기");
 			Preview(app, "gui-compare-empty");
 			Choose(panel.chooseLeft, jar);
 			Check(!panel.run.isEnabled(), "한 파일만 선택한 경우 비교 차단");
@@ -242,8 +248,9 @@ public final class GuiChecks {
 			Check(panel.left.getText().isEmpty() && panel.right.getText().isEmpty() && !panel.run.isEnabled(), "비교 초기화");
 			app.compare.doClick();
 			Check(!panel.isShowing() && app.projects.isEmpty() && !app.apply.isEnabled(), "프로젝트로 돌아가기");
+			Check("JAR 비교".equals(app.compare.getText()), "목록 복귀 후 JAR 비교 버튼");
 		});
-		System.out.println("두 JAR 비교 패널, 동일·압축 차이·소스 인코딩 차이·내용 변경·손상 판정, 취소, 초기화 통과");
+		System.out.println("JAR 비교 패널, 동일·압축 차이·소스 인코딩 차이·내용 변경·손상 판정, 취소, 초기화 통과");
 	}
 
 	private static void ChooseTool(JTextField field) {
@@ -319,8 +326,68 @@ public final class GuiChecks {
 		Check(completed.get() && app.busy != cancel, "백업 후 전환 및 취소");
 	}
 
-	private static void ForceProject(Project p, boolean cancel) {
-		Check(app.force.isShowing() && app.force.isEnabled(), "강제 전환 버튼 표시");
+	// 체크박스 클릭과 스페이스 키가 같은 선택 목록을 변경하는지 실제 트리 경로로 확인
+	private static void Toggle(JTree tree, String name, boolean mouse) {
+		TreePath path = tree.getPathForRow(0);
+		if (!name.isEmpty()) {
+			for (String part : name.split("/")) {
+				Object parent = path.getLastPathComponent();
+				Object child = null;
+				for (int i = 0; i < tree.getModel().getChildCount(parent); i++) {
+					Object candidate = tree.getModel().getChild(parent, i);
+					if (candidate.toString().equals(part)) {
+						child = candidate;
+						break;
+					}
+				}
+				Check(child != null, "삭제 목록에 누락된 경로 " + name);
+				path = path.pathByAddingChild(child);
+			}
+		}
+		tree.scrollPathToVisible(path);
+		tree.setSelectionPath(path);
+		if (mouse) {
+			Rectangle cell = tree.getPathBounds(path);
+			tree.dispatchEvent(new MouseEvent(tree, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+					0, cell.x + 10, cell.y + cell.height / 2, 1, false, MouseEvent.BUTTON1));
+		} else {
+			tree.getActionForKeyStroke(KeyStroke.getKeyStroke("SPACE"))
+					.actionPerformed(new ActionEvent(tree, ActionEvent.ACTION_PERFORMED, "SPACE"));
+		}
+	}
+
+	private static void CleanSelection(ApplyDialog dialog, Project p) {
+		CleanTree choices = dialog.choices;
+		JTree tree = choices.tree;
+		Set<String> initial = choices.Selections().get(p);
+		Check(tree.isShowing() && initial.equals(p.clean.selected) && initial.contains("build.xml")
+				&& initial.contains("scratch.tmp") && !initial.contains("old/log.txt") && !initial.contains("src/other.txt")
+				&& dialog.consent.getText().contains("삭제 목록"), "검증한 정리 기본값 표시");
+		Toggle(tree, "build.xml", true);
+		Toggle(tree, "src/Version.java", true);
+		Toggle(tree, "lib/plugins/optional.jar", false);
+		Check(initial.equals(choices.Selections().get(p)), "필수 삭제 설정과 소스, lib JAR 변경 차단");
+		Toggle(tree, "", false);
+		Set<String> all = choices.Selections().get(p);
+		Check(all.contains("old/log.txt") && !all.contains("src/Version.java") && !all.contains("lib/plugins/optional.jar"),
+				"프로젝트 일괄 선택 시 보호 항목 제외");
+		Toggle(tree, "old/log.txt", true);
+		Check(!choices.Selections().get(p).contains("old"), "파일을 남기면 상위 폴더도 유지");
+		choices.reset.doClick();
+		Check(initial.equals(choices.Selections().get(p)), "삭제 기본값 복원");
+		dialog.consent.doClick();
+		Toggle(tree, "old", true);
+		Check(!dialog.consent.isSelected() && !dialog.apply.isEnabled(), "삭제 항목 변경 시 재동의");
+		Toggle(tree, "scratch.tmp", false);
+		Set<String> selected = choices.Selections().get(p);
+		Check(selected.contains("old") && selected.contains("old/log.txt") && !selected.contains("scratch.tmp")
+				&& !selected.contains("src/other.txt") && initial.equals(p.clean.selected), "폴더 삭제와 개별 파일 유지");
+	}
+
+	private static void Consent(Project p, boolean cancel) {
+		boolean clean = app.options.clean;
+		JButton action = clean ? app.apply : app.force;
+		Check(action.isShowing() && action.isEnabled(), action.getText() + " 버튼 표시");
 		AtomicBoolean completed = new AtomicBoolean();
 		long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
 		Timer confirm = new Timer(80, e -> {
@@ -335,20 +402,22 @@ public final class GuiChecks {
 				((Timer)e.getSource()).stop();
 				try {
 					String text = dialog.preview.getText();
-					Check(text.contains(p.root.getFileName() + "_ant") && text.contains("build.xml") && !text.contains("hello_ant")
-							&& dialog.apply.getText().equals("백업 후 강제 전환"), "강제 전환 대상으로만 백업과 삭제 안내");
-					if (p.skipped) {
+					Check(text.contains(p.root.getFileName() + "_ant") && (clean || text.contains("build.xml")) && !text.contains("hello_ant")
+							&& dialog.apply.getText().equals(clean ? "백업 후 전환 및 정리" : "백업 후 강제 전환"), "적용 대상으로만 백업과 삭제 안내");
+					if (clean) {
+						CleanSelection(dialog, p);
+					} else if (p.skipped) {
 						Check(text.contains("검증 안 함") && text.contains("missing.jar") && text.contains("generator.jar")
 								&& text.contains("형상관리 정보 또는 캐시 유지  .settings/.svn"), "검증 생략 사유와 보호 경로 확인");
 					} else {
 						Check(!p.reason.isEmpty() && text.contains(p.reason), "강제 전환 전 실패 사유 확인");
 					}
-					Check(dialog.consent.isShowing() && !dialog.consent.isSelected() && !dialog.apply.isEnabled(), "강제 전환 기본 미동의");
-					Preview(dialog, cancel ? "gui-force-failure" : "gui-force-warning");
+					Check(dialog.consent.isShowing() && !dialog.consent.isSelected() && !dialog.apply.isEnabled(), "기본 미동의");
+					Preview(dialog, clean ? "gui-clean-apply" : cancel ? "gui-force-failure" : "gui-force-warning");
 					dialog.consent.doClick();
-					Check(dialog.apply.isEnabled(), "명시적 동의 후 강제 전환 활성화");
+					Check(dialog.apply.isEnabled(), "명시적 동의 후 전환 활성화");
 					dialog.consent.doClick();
-					Check(!dialog.apply.isEnabled(), "동의 해제 시 강제 전환 차단");
+					Check(!dialog.apply.isEnabled(), "동의 해제 시 전환 차단");
 					if (cancel) {
 						dialog.cancel.doClick();
 					} else {
@@ -362,9 +431,65 @@ public final class GuiChecks {
 			}
 		});
 		confirm.start();
-		app.force.doClick();
+		action.doClick();
 		confirm.stop();
-		Check(completed.get() && app.busy != cancel, "강제 전환 확인 또는 취소");
+		Check(completed.get() && app.busy != cancel, action.getText() + " 확인 또는 취소");
+	}
+
+	private static void CleanExample(Path temp) throws Exception {
+		Path root = temp.resolve("clean"), backup = temp.resolve("clean_ant");
+		Fixtures.SourceJar(root);
+		UnitChecks.Write(root.resolve("old/log.txt"), "이전 로그");
+		UnitChecks.Write(root.resolve("scratch.tmp"), "보존할 임시 파일");
+		UnitChecks.Library(root.resolve("lib/plugins/optional.jar"), "1");
+		String original = Safe.Snapshot(root, null);
+		SwingUtilities.invokeAndWait(() -> ChooseProject(root));
+		Wait();
+		SwingUtilities.invokeAndWait(() -> {
+			app.projects.get(0).target = "missing-ant-target";
+			app.verify.doClick();
+		});
+		Wait();
+		SwingUtilities.invokeAndWait(() -> {
+			Project p = app.projects.get(0);
+			Check(p.ant.equals("실패") && app.force.isVisible(), "일반 검증에서 실패한 프로젝트");
+			p.target = "jar";
+			app.clean.doClick();
+			Check(app.options.clean && p.ant.equals("대기") && !app.apply.isEnabled() && !app.force.isVisible(),
+					"정리 모드 선택 후 이전 검증 결과 초기화 및 강제 전환 차단");
+			Preview(app, "gui-clean");
+			app.verify.doClick();
+			Check(app.busy && !app.clean.isEnabled(), "작업 중 정리 방식 변경 차단");
+		});
+		Wait();
+		SwingUtilities.invokeAndWait(() -> {
+			Project p = app.projects.get(0);
+			Check(p.verified && p.clean != null && app.apply.isEnabled() && !app.force.isVisible(), app.log.getText());
+			Strict(true);
+			Check(!app.apply.isEnabled() && !app.force.isVisible(), "정리 검증 실패 시 강제 전환 차단");
+			Strict(false);
+			Project other = new Project(root.resolveSibling("other"));
+			other.clean = p.clean;
+			CleanTree multiple = new CleanTree(() -> {});
+			multiple.Load(new CleanTree.Model(Arrays.asList(p, other)));
+			Toggle(multiple.tree, "old", false);
+			Check(multiple.Selections().get(p).contains("old/log.txt") && multiple.Selections().get(other).equals(p.clean.selected),
+					"상대 경로가 같은 다른 프로젝트의 선택 유지");
+			Consent(p, true);
+		});
+		Check(original.equals(Safe.Snapshot(root, null)) && Files.notExists(backup), "정리 취소 후 원본 유지");
+		SwingUtilities.invokeAndWait(() -> Consent(app.projects.get(0), false));
+		Wait();
+		Check(original.equals(Safe.Snapshot(backup, null)) && Files.exists(root.resolve("build.gradle"))
+				&& Files.exists(root.resolve("src/Version.java")) && Files.exists(root.resolve("src/other.txt"))
+				&& Files.exists(root.resolve("scratch.tmp")) && Files.notExists(root.resolve("old"))
+				&& Files.exists(root.resolve("lib/plugins/optional.jar")), "선택 항목만 삭제 및 개별 해제한 파일과 lib JAR 유지");
+		SwingUtilities.invokeAndWait(() -> {
+			app.clean.doClick();
+			Project p = app.projects.get(0);
+			Check(!app.options.clean && p.clean != null && root.equals(p.appliedPath) && p.verified, "정리 해제 후 적용 결과 유지");
+		});
+		System.out.println("Clean Project 트리 선택·해제, 보호 항목, 기본값 복원, 동의와 취소, 재검증 후 백업 및 정리 통과");
 	}
 
 	private static void Review(String status, String expected) {
@@ -463,7 +588,7 @@ public final class GuiChecks {
 			Check(!app.force.isVisible(), "체크 해제 시 강제 전환 버튼 숨김");
 			app.all.doClick();
 			Preview(app, "gui-force");
-			ForceProject(p, false);
+			Consent(p, false);
 		});
 		Wait();
 		SwingUtilities.invokeAndWait(() -> {
@@ -578,7 +703,8 @@ public final class GuiChecks {
 		});
 		try {
 			SwingUtilities.invokeAndWait(() -> {
-				Check(app.options.mode == Project.Mode.SKIP && app.verify.getText().equals("변환만 실행"), "검증 생략 버튼");
+				Check(app.options.mode == Project.Mode.SKIP && app.verify.getText().equals("변환 준비")
+						&& app.verify.getToolTipText().contains("프로젝트 적용"), "검증 생략 시 변환 준비 및 적용 안내");
 				app.filter.setSelectedItem("IDE JAR 추가");
 				Check(app.table.getRowCount() == 1 && app.table.getValueAt(0, 1).equals("hello"), "Eclipse JAR 필터");
 				app.filter.setSelectedItem("인코딩 확인");
@@ -611,6 +737,8 @@ public final class GuiChecks {
 				Project hello = app.projects.get(0);
 				Check(hello.eclipseApproved && hello.factoryApproved && hello.skipped && !hello.verified && hello.result == null && app.apply.isEnabled()
 						&& !Files.exists(hello.root.resolve("lib/tools-1.jar")), app.log.getText());
+				Check(app.current.getText().contains("변환 준비 완료") && app.current.getText().contains("프로젝트 적용")
+						&& !Files.exists(hello.root.resolve("build.gradle")), "원본 변경 없이 변환 준비 후 적용 안내");
 				ApplyProject(true);
 				app.table.setValueAt(false, 0, 0);
 				app.table.setValueAt(true, 1, 0);
@@ -734,8 +862,11 @@ public final class GuiChecks {
 				Check(!app.options.strict && app.options.mode == Project.Mode.BUILD && app.options.target.isEmpty(), "설정 취소");
 				Check("Ant와 Gradle 빌드 후 비교".equals(app.mode.getSelectedItem().toString()) && app.mode.getItemCount() == 2,
 						"기본 검증 방식");
+				Check(app.clean.isShowing() && app.clean.isEnabled() && !app.clean.isSelected() && !app.options.clean, "정리 모드 기본 해제");
+				app.clean.doClick();
 				app.mode.setSelectedItem(Project.Mode.SKIP);
-				Check("검증 안 함".equals(app.mode.getSelectedItem().toString()), "검증 생략 방식");
+				Check("검증 안 함".equals(app.mode.getSelectedItem().toString()) && !app.clean.isSelected()
+						&& !app.options.clean && !app.clean.isEnabled(), "검증 생략 시 정리 해제 및 차단");
 				Fonts();
 				Settings(panel -> {
 					panel.strict.setSelected(true);
@@ -835,7 +966,7 @@ public final class GuiChecks {
 				app.all.doClick();
 				Check(app.projects.get(1).checked && !app.projects.get(1).verified, "필터로 가려진 실패 프로젝트 선택");
 				Check(app.force.isShowing() && app.apply.isEnabled(), "일반 적용과 강제 전환 대상 분리");
-				ForceProject(app.projects.get(1), true);
+				Consent(app.projects.get(1), true);
 				Check(!Files.exists(examples.resolve("second_ant")) && !Files.exists(examples.resolve("second/build.gradle")),
 						"강제 전환 취소 시 원본 유지");
 				ApplyProject(true);
@@ -885,6 +1016,7 @@ public final class GuiChecks {
 			Wait();
 			SwingUtilities.invokeAndWait(() -> Check(app.current.getText().contains("취소됨") && app.table.isEnabled(), "취소 복구"));
 			System.out.println("Swing 아이콘, 현재·하위 폴더 확인, 취소, 전체 선택·해제, 검색, 정렬, 선택, 검증 필터, EDT 응답, 진행률 및 취소 통과");
+			CleanExample(temp);
 			ForceExample(temp, extensions);
 			ReviewExamples(temp);
 		} finally {

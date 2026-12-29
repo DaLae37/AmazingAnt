@@ -27,5 +27,11 @@ replay_pid*
 .gradle/
 /build/
 
+# Eclipse
+/bin/
+
+# macOS
+.DS_Store
+
 # 로컬 실습용 프로젝트
 /examples/

@@ -15,14 +15,21 @@ final class Apply {
 
 	// Gradle도 실제 전환 후와 동일하게 Ant와 Eclipse 설정을 제거한 임시 사본에서 검증
 	static void Write(Path dir, Project p) throws IOException {
+		Write(dir, p, false);
+	}
+
+	static void Write(Path dir, Project p, boolean clean) throws IOException {
 		if (!dir.equals(dir.toRealPath()) || dir.startsWith(p.root) || p.root.startsWith(dir)) {
 			throw new IOException("원본 프로젝트에서는 빌드 설정 제거 불가");
 		}
-		for (String file : p.antFiles) {
-			Files.delete(Safe.Local(dir, file));
-		}
-		for (String file : p.eclipseFiles) {
-			Safe.RemoveTree(Safe.Local(dir, file));
+		// Clean Project에서는 트리에서 선택한 설정만 사본과 원본 양쪽에서 제거
+		if (!clean) {
+			for (String file : p.antFiles) {
+				Files.delete(Safe.Local(dir, file));
+			}
+			for (String file : p.eclipseFiles) {
+				Safe.RemoveTree(Safe.Local(dir, file));
+			}
 		}
 		Files.write(dir.resolve("build.gradle"), p.script.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
 		Files.write(dir.resolve("settings.gradle"), p.settings.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
@@ -34,6 +41,15 @@ final class Apply {
 
 	static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst) {
 		Run(p, skipConfirmed, strict, afterFirst, () -> {});
+	}
+
+	static void CheckGradle(Project p) throws IOException {
+		for (String name : Arrays.asList("build.gradle", "settings.gradle", "build.gradle.kts", "settings.gradle.kts",
+				"build.gradle.dcl", "settings.gradle.dcl")) {
+			if (!Files.notExists(p.root.resolve(name), LinkOption.NOFOLLOW_LINKS)) {
+				throw new IOException("기존 파일 유지 " + name);
+			}
+		}
 	}
 
 	static void CheckUnchanged(Project p) throws IOException {
@@ -153,45 +169,71 @@ final class Apply {
 			throw new IOException(p.reason);
 		}
 		for (Path source : paths) {
-			Safe.Check();
-			Path backup = Safe.Local(p.backupPath, p.root.relativize(source).toString());
-			Path target = staging.resolve(String.valueOf(moved.size()));
-			if (!source.equals(source.toRealPath())) {
-				throw new IOException("설정 경로 변경 " + name);
+			String relative = p.root.relativize(source).toString();
+			Move(source, Safe.Local(p.backupPath, relative), staging, moved, p.eclipseFiles.contains(name));
+		}
+	}
+
+	private static void Move(Path source, Path backup, Path staging, Map<Path, Path> moved, boolean allowDirectory) throws IOException {
+		Safe.Check();
+		Path target = staging.resolve(String.valueOf(moved.size()));
+		if (!source.equals(source.toRealPath()) || !backup.equals(backup.toRealPath())) {
+			throw new IOException("이동 경로 변경 " + source);
+		}
+		if (Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS)) {
+			Files.move(source, target);
+		} else if (allowDirectory && Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
+				&& Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) {
+			// 바로 위에서 확인한 뒤 다른 작업이 파일을 만들더라도 비어 있지 않으면 삭제 실패
+			Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS);
+			try {
+				Files.delete(source);
+			} catch (IOException | RuntimeException e) {
+				Files.delete(target);
+				throw e;
 			}
-			if (Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS)) {
-				Files.move(source, target);
-			} else if (p.eclipseFiles.contains(name) && Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
-					&& Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) {
-				// 바로 위에서 확인한 뒤 다른 작업이 파일을 만들더라도 비어 있지 않으면 삭제 실패
-				Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS);
-				try {
-					Files.delete(source);
-				} catch (IOException | RuntimeException e) {
-					Files.delete(target);
-					throw e;
-				}
-			} else {
-				throw new IOException("설정 경로 변경 " + name);
-			}
-			moved.put(source, target);
+		} else {
+			throw new IOException("이동 경로 변경 " + source);
+		}
+		moved.put(source, target);
+	}
+
+	// 확인한 파일과 빈 폴더만 한 건씩 이동해 설정과 함께 역순으로 복구
+	private static void Clean(Project p, Path staging, Map<Path, Path> moved, boolean directory, Step afterRemoval) throws IOException {
+		for (String name : directory ? p.clean.directories : p.clean.files) {
+			Path source = CleanProject.Item(p.root, name, directory);
+			Path backup = CleanProject.Item(p.backupPath, name, directory);
+			Move(source, backup, staging, moved, directory);
+			afterRemoval.Run();
 		}
 	}
 
 	static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst, Step afterRemoval) {
-		Run(p, skipConfirmed, strict, afterFirst, afterRemoval, false);
+		Run(p, skipConfirmed, strict, afterFirst, afterRemoval, false, false);
+	}
+
+	static void Run(Project p, boolean skipConfirmed, boolean strict, boolean cleanConfirmed) {
+		Run(p, skipConfirmed, strict, () -> {}, () -> {}, cleanConfirmed, false);
+	}
+
+	static void Run(Project p, boolean skipConfirmed, boolean strict, boolean cleanConfirmed, Step afterRemoval) {
+		Run(p, skipConfirmed, strict, () -> {}, afterRemoval, cleanConfirmed, false);
 	}
 
 	static void Force(Project p) {
-		Run(p, true, p.strict, () -> {}, () -> {}, true);
+		Run(p, true, p.strict, () -> {}, () -> {}, false, true);
 	}
 
-	private static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst, Step afterRemoval, boolean force) {
+	private static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst, Step afterRemoval, boolean cleanConfirmed, boolean force) {
 		if (p.appliedPath != null) {
 			return;
 		}
 		if (!p.checked || (force ? !p.Forceable() : (!p.skipped && !p.Evaluate(strict)) || !p.Ready())) {
 			p.applied = Project.NEEDS_VERIFICATION;
+			return;
+		}
+		if (cleanConfirmed != (p.clean != null) || cleanConfirmed && (p.skipped || !p.verified || force)) {
+			p.applied = "보류 (Clean Project 검증 및 삭제 목록 확인 필요)";
 			return;
 		}
 		if (p.skipped && !skipConfirmed) {
@@ -203,12 +245,7 @@ final class Apply {
 		Path staging = null;
 		boolean interrupted = false;
 		try {
-			for (String name : Arrays.asList("build.gradle", "settings.gradle", "build.gradle.kts", "settings.gradle.kts",
-					"build.gradle.dcl", "settings.gradle.dcl")) {
-				if (Files.exists(p.root.resolve(name), LinkOption.NOFOLLOW_LINKS)) {
-					throw new IOException("기존 파일 유지 " + name);
-				}
-			}
+			CheckGradle(p);
 			if (!p.antFiles.contains("build.xml") || p.script.isEmpty() || p.settings.isEmpty()) {
 				throw new IOException("전환할 빌드 설정 확인 필요");
 			}
@@ -216,6 +253,9 @@ final class Apply {
 			// 백업이 완성되기 전에는 현재 프로젝트에 파일을 생성하거나 삭제하지 않음
 			p.backupPath = AntBackup.Create(p);
 			CheckSource(p, Safe.Snapshot(p.root, null));
+			if (p.clean != null) {
+				p.clean.CheckPlan(p);
+			}
 			Create(p.root.resolve("build.gradle"), p.script, created);
 			afterFirst.Run();
 			Create(p.root.resolve("settings.gradle"), p.settings, created);
@@ -225,17 +265,25 @@ final class Apply {
 			staging = Files.createTempDirectory(p.root.getParent(), ".AmazingAnt-settings-");
 			CopyLibraries(p, staging, created);
 			Convert(p, staging, moved, created);
-			Set<String> settings = new LinkedHashSet<>(p.antFiles);
-			settings.addAll(p.eclipseFiles);
-			for (String name : settings) {
-				Safe.Check();
-				MoveSettings(p, name, staging, moved);
-				afterRemoval.Run();
+			if (p.clean == null) {
+				Set<String> settings = new LinkedHashSet<>(p.antFiles);
+				settings.addAll(p.eclipseFiles);
+				for (String name : settings) {
+					Safe.Check();
+					MoveSettings(p, name, staging, moved);
+					afterRemoval.Run();
+				}
+			} else {
+				Clean(p, staging, moved, false, afterRemoval);
+				Clean(p, staging, moved, true, afterRemoval);
 			}
 			if (!p.verifiedFingerprint.equals(Safe.Snapshot(p.backupPath, null))) {
 				throw new IOException("적용 도중 Ant 백업 변경");
 			}
 			CheckSource(p, Safe.Snapshot(p.root, null, created.keySet(), moved));
+			if (p.clean != null) {
+				p.clean.CheckResult(p.root);
+			}
 			CheckExternal(p);
 			CheckCreated(created);
 			Safe.Check();
@@ -288,12 +336,17 @@ final class Apply {
 					// 복구 중 경합이 발생했다면 원본이 남은 임시 폴더를 보존
 					if (p.appliedPath != null) {
 						for (Path file : moved.values()) {
-							Files.delete(file);
+							try {
+								Files.delete(file);
+							} catch (IOException | RuntimeException failure) {
+								// 읽기 전용 파일 등이 남으면 나머지를 정리한 뒤 임시 폴더 위치를 안내
+							}
 						}
 					}
 					Files.delete(staging);
 				} catch (IOException | RuntimeException failure) {
 					p.reason = "임시 폴더 확인 필요 " + staging;
+					p.applied += " / " + p.reason;
 				}
 			}
 			if (interrupted) {

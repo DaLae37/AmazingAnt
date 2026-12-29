@@ -756,6 +756,7 @@ public final class UnitChecks {
 			LaunchSettings(temp.resolve("launch"));
 			FactorySettings(temp.resolve("factory"));
 			ScmChecks.Run(temp.resolve("scm"));
+			CleanChecks.Run(temp.resolve("clean"));
 			DependencyChecks.Run(temp.resolve("dependencies"));
 			JunitChecks.Run(temp.resolve("junit"));
 			ForceChecks.Run(temp.resolve("force"));

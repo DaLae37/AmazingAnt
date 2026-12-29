@@ -282,6 +282,12 @@ final class EclipseLaunch {
 				|| name.matches("java\\.awt\\.headless|user\\.(?:language|country|timezone)");
 	}
 
+	Set<String> Directories() {
+		Set<String> paths = new LinkedHashSet<>();
+		tasks.values().forEach(launch -> paths.add(launch.directory));
+		return paths;
+	}
+
 	String Summary() {
 		StringJoiner result = new StringJoiner("\n");
 		tasks.forEach((task, launch) -> result.add(launch.file + "  →  " + task + "  " + launch.main + "  (프로그램 인자 "

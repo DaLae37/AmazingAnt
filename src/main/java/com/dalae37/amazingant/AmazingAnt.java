@@ -37,6 +37,7 @@ public final class AmazingAnt extends JFrame {
 	final JTextField root = new JTextField(), search = new JTextField();
 	final JCheckBox all = new JCheckBox("전체 선택");
 	final JComboBox<Project.Mode> mode = new JComboBox<>(Project.Mode.values());
+	final JCheckBox clean = new JCheckBox("Clean Project");
 	private final JLabel modeHint = Label("", 13, MUTED, false);
 	final JComboBox<String> filter = new JComboBox<>(FILTERS);
 	final JTextArea log = new JTextArea(7, 70);
@@ -69,7 +70,7 @@ public final class AmazingAnt extends JFrame {
 	final JButton apply = Button("프로젝트 적용", () -> ApplySelected(false));
 	final JButton force = Button("강제 전환", () -> ApplySelected(true));
 	private final JButton report = Button("보고서 저장", this::Save);
-	final JButton compare = Button("두 JAR 비교", this::Compare);
+	final JButton compare = Button("JAR 비교", this::Compare);
 	final JButton settings = Button("설정", this::Settings);
 	private volatile Thread running;
 	private volatile boolean stopping;
@@ -231,7 +232,10 @@ public final class AmazingAnt extends JFrame {
 		modeSize.width = Math.max(modeSize.width, mode.getFontMetrics(mode.getFont()).stringWidth(Project.Mode.BUILD.toString()) + 52);
 		mode.setPreferredSize(modeSize);
 		mode.getAccessibleContext().setAccessibleName("검증 방식");
-		verification.add(Group(modeLabel, mode), BorderLayout.WEST);
+		clean.setOpaque(false);
+		clean.setForeground(INK);
+		clean.addActionListener(e -> ChangeMode());
+		verification.add(Group(modeLabel, mode, clean), BorderLayout.WEST);
 		verification.add(modeHint);
 		force.setForeground(new Color(174, 60, 35));
 		verification.add(Group(verify, apply, force), BorderLayout.EAST);
@@ -447,7 +451,7 @@ public final class AmazingAnt extends JFrame {
 		filter.addActionListener(e -> Filter());
 		cancel.setEnabled(false);
 		cancel.addActionListener(e -> Cancel());
-		controls.addAll(Arrays.asList(table, search, filter, all, root, mode));
+		controls.addAll(Arrays.asList(table, search, filter, all, root, mode, clean));
 		Style(cancel, Color.WHITE);
 		cancel.setVisible(false);
 		ProgressStyle(progress);
@@ -505,11 +509,14 @@ public final class AmazingAnt extends JFrame {
 
 	private void ChangeMode() {
 		Project.Mode selected = (Project.Mode)mode.getSelectedItem();
-		if (busy || selected == options.mode) {
+		boolean changed = selected != options.mode;
+		if (busy || !changed && options.clean == clean.isSelected()) {
 			return;
 		}
 		options.mode = selected;
-		// 검증 방식을 변경한 후 이전 비교 결과로 적용하지 않도록 미적용 프로젝트만 초기화
+		// 정리한 사본과 일반 사본의 결과를 서로 재사용하지 않도록 미적용 프로젝트만 초기화
+		options.clean = selected == Project.Mode.BUILD && clean.isSelected();
+		clean.setSelected(options.clean);
 		for (Project p : projects) {
 			if (p.appliedPath == null) {
 				p.Reset();
@@ -518,14 +525,18 @@ public final class AmazingAnt extends JFrame {
 		Subtitle();
 		progress.setValue(0);
 		counts.setText("성공 0건   실패 0건");
-		current.setText(projects.isEmpty() ? "폴더 선택 대기" : "대상을 체크하고 " + Action() + "을 누르세요.");
-		Log("검증 방식 변경  " + selected);
-		SaveSettings();
+		current.setText(projects.isEmpty() ? "폴더 선택 대기" : "대상을 체크하고 " + Action() + " 버튼을 누르세요.");
+		if (changed) {
+			Log("검증 방식 변경  " + selected);
+			SaveSettings();
+		} else {
+			Log(options.clean ? "Clean Project  ·  기본 선택으로 검증합니다. 프로젝트 적용에서 삭제 항목을 변경하면 다시 검증합니다." : "Clean Project 해제");
+		}
 		Refresh();
 	}
 
 	private String Action() {
-		return options.mode == Project.Mode.SKIP ? "변환만 실행" : "변환 및 검증";
+		return options.mode == Project.Mode.SKIP ? "변환 준비" : "변환 및 검증";
 	}
 
 	private void Count() {
@@ -542,22 +553,28 @@ public final class AmazingAnt extends JFrame {
 		force.setEnabled(!busy && risky > 0);
 		force.setToolTipText("체크한 강제 전환 대상 " + risky + "개의 사유와 백업 경로를 확인합니다.");
 		boolean skip = options.mode == Project.Mode.SKIP;
+		clean.setEnabled(!busy && !skip);
+		clean.setToolTipText(skip ? "Ant와 Gradle 빌드 후 비교를 선택해야 사용할 수 있습니다."
+				: "기본 선택으로 빌드해 비교합니다. 프로젝트 적용에서 삭제할 파일과 폴더를 바꿀 수 있습니다.");
 		apply.setToolTipText(ready > 0 ? ready + "개 프로젝트를 백업하고 " + (skip ? "검증 없이 " : "") + "Gradle로 전환합니다."
-				: "선택한 프로젝트에서 " + Action() + "을 먼저 진행하세요.");
+				: Action() + " 버튼을 먼저 누르세요.");
 		verify.setText(Action());
-		verify.setToolTipText(skip ? "빌드와 JAR 비교 없이 전환을 준비합니다." : "임시 폴더에서 빌드한 두 JAR을 비교합니다.");
-		modeHint.setText(risky > 0 ? "일반 적용 " + ready + "개  ·  강제 전환 대상 " + risky + "개" : verify.getToolTipText());
+		verify.setToolTipText(skip ? "원본은 ‘프로젝트 적용’ 단계에서 변경합니다."
+				: options.clean ? "정리한 사본의 Gradle JAR을 Ant JAR과 비교합니다." : "임시 폴더에서 빌드한 두 JAR을 비교합니다.");
+		modeHint.setText(options.clean ? "프로젝트 적용에서 삭제할 파일과 폴더를 선택합니다."
+				: risky > 0 ? "일반 적용 " + ready + "개  ·  강제 전환 대상 " + risky + "개" : verify.getToolTipText());
 		Highlight(folder, projects.isEmpty());
 		Highlight(verify, selected > 0 && ready == 0);
 		Highlight(apply, ready > 0);
 	}
 
 	private boolean Eligible(Project p) {
-		return p.checked && p.Ready() && p.skipped == (options.mode == Project.Mode.SKIP) && p.appliedPath == null;
+		return p.checked && p.Ready() && p.skipped == (options.mode == Project.Mode.SKIP)
+				&& options.clean == (p.clean != null) && p.appliedPath == null;
 	}
 
 	private boolean ForceSelected(Project p) {
-		return p.checked && p.appliedPath == null && p.Forceable();
+		return !options.clean && p.checked && p.appliedPath == null && p.Forceable();
 	}
 
 	// 검색이나 상태 필터로 표시되지 않는 프로젝트도 전체 선택 및 해제 대상에 포함
@@ -751,7 +768,7 @@ public final class AmazingAnt extends JFrame {
 				current.setText("build.xml을 찾지 못했습니다.");
 			} else {
 				current.setText(count < projects.size() || warnings > 0 ? "분석 상태에서 수정 필요 또는 확인 권장을 눌러 조치 방법을 확인하세요."
-						: "대상을 체크하고 " + Action() + "을 누르세요.");
+						: "대상을 체크하고 " + Action() + " 버튼을 누르세요.");
 				Log("프로젝트를 더블클릭하면 분석 결과와 빌드 로그를 볼 수 있습니다.");
 			}
 		});
@@ -930,7 +947,8 @@ public final class AmazingAnt extends JFrame {
 			if (risky > 0) {
 				current.setText("강제 전환 대상 " + risky + "개  ·  더블클릭해 사유를 먼저 확인하세요.");
 			} else if (ready > 0) {
-				current.setText((options.mode == Project.Mode.SKIP ? "검증 안 함  ·  " : "검증 완료  ·  ") + ready + "개 프로젝트를 적용할 수 있습니다.");
+				current.setText(options.mode == Project.Mode.SKIP ? ready + "개 프로젝트 변환 준비 완료  ·  프로젝트 적용 버튼을 누르세요."
+						: "검증 완료  ·  " + ready + "개 프로젝트를 적용할 수 있습니다.");
 			} else if (list.stream().anyMatch(p -> p.reason.startsWith("엄격"))) {
 				current.setText("엄격 검증 실패  ·  설정에서 검증 기준을 확인하세요.");
 			} else if (failure > 0) {
@@ -957,20 +975,41 @@ public final class AmazingAnt extends JFrame {
 			return;
 		}
 		boolean skipConfirmed = options.mode == Project.Mode.SKIP;
+		boolean cleanConfirmed = dialog.CleanConfirmed();
+		Map<Project, Set<String>> selections = dialog.Selections();
 		Start(forced ? "강제 전환" : "프로젝트 적용", output -> {
-			int i = 0;
-			for (Project p : list) {
-				Safe.Check();
-				SwingUtilities.invokeLater(() -> current.setText("Ant 백업 및 Gradle 전환 중  " + p.name));
-				if (forced) {
-					Apply.Force(p);
-				} else {
-					Apply.Run(p, skipConfirmed, exact);
+			try (Builds builds = new Builds(options, output)) {
+				int i = 0;
+				for (Project p : list) {
+					Safe.Check();
+					if (cleanConfirmed) {
+						Set<String> selected = selections.get(p);
+						if (!p.clean.selected.equals(selected)) {
+							SwingUtilities.invokeLater(() -> current.setText("삭제 선택 변경 후 재검증 중  " + p.name));
+						}
+						if (!builds.Reverify(p, selected)) {
+							p.applied = "적용 보류 (삭제 선택 재검증 실패)";
+							output.accept(p.name + "  " + p.applied + "  " + p.reason);
+							Step(p.name, ++i, list.size(), false);
+							continue;
+						}
+					}
+					Safe.Check();
+					SwingUtilities.invokeLater(() -> current.setText("Ant 백업 및 Gradle 전환 중  " + p.name));
+					if (forced) {
+						Apply.Force(p);
+					} else {
+						Apply.Run(p, skipConfirmed, exact, cleanConfirmed);
+					}
+					output.accept(p.name + "  " + p.ApplyDetail());
+					Step(p.name, ++i, list.size(), p.appliedPath != null && p.forced == forced, forced);
 				}
-				output.accept(p.name + "  " + p.ApplyDetail());
-				Step(p.name, ++i, list.size(), p.appliedPath != null && p.forced == forced, forced);
 			}
-		}, () -> {});
+		}, () -> {
+			if (cleanConfirmed && failure > 0) {
+				current.setText("적용 완료 " + success + "개  ·  적용 보류 " + failure + "개  ·  프로젝트 상세와 로그를 확인하세요.");
+			}
+		});
 	}
 
 	private void Save() {
@@ -1006,7 +1045,7 @@ public final class AmazingAnt extends JFrame {
 			jars.Cancel();
 		}
 		cards.show(pages, show ? "jars" : "projects");
-		compare.setText(show ? "프로젝트로 돌아가기" : "두 JAR 비교");
+		compare.setText(show ? "프로젝트로 돌아가기" : "JAR 비교");
 		compare.setToolTipText(show ? "프로젝트 목록으로 돌아갑니다." : "프로젝트 없이 두 JAR을 비교하는 화면을 엽니다.");
 		Subtitle();
 		validate();
@@ -1017,7 +1056,7 @@ public final class AmazingAnt extends JFrame {
 
 	private void Subtitle() {
 		String criteria = options.strict ? "엄격 검증 (SHA-256)" : "일반 검증";
-		subtitle.setText(jars.isVisible() ? "두 JAR 비교  ·  " + criteria : options.mode == Project.Mode.SKIP ? "검증 안 함" : criteria);
+		subtitle.setText(jars.isVisible() ? "JAR 비교  ·  " + criteria : options.mode == Project.Mode.SKIP ? "검증 안 함" : criteria);
 	}
 
 	private void Detail() {

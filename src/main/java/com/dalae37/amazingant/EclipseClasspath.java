@@ -264,6 +264,10 @@ final class EclipseClasspath {
 		return action;
 	}
 
+	Set<Path> Originals() {
+		return Collections.unmodifiableSet(originals.keySet());
+	}
+
 	Path Original(Project p, String name) throws IOException {
 		for (Map.Entry<Path, String> entry : originals.entrySet()) {
 			if (entry.getValue().equals(name)) {

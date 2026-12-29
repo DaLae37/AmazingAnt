@@ -321,12 +321,48 @@ final class Builds implements AutoCloseable {
 	}
 
 	void Verify(Project p, Predicate<Project> approveEncoding, Predicate<Project> approveEclipse, Predicate<Project> approveFactory) {
+		Verify(p, approveEncoding, approveEclipse, approveFactory, null, null);
+	}
+
+	// 삭제 선택을 바꾸면 이전 비교 결과로는 적용할 수 없음. 같은 원본의 승인한 항목만 다시 사용
+	boolean Reverify(Project p, Set<String> selected) {
+		if (!options.clean || options.mode != Project.Mode.BUILD || p.clean == null || p.appliedPath != null
+				|| !p.checked || p.skipped || !p.Ready() || !p.Evaluate(options.strict)) {
+			return false;
+		}
+		if (p.clean.selected.equals(selected)) {
+			return true;
+		}
+		try {
+			p.clean.Validate(selected);
+			Apply.CheckUnchanged(p);
+			p.eclipse.Check();
+		} catch (IOException e) {
+			p.verified = false;
+			p.verifiedFingerprint = "";
+			p.reason = Safe.Error(e);
+			return false;
+		}
+		boolean encoding = p.encodingApproved, libraries = p.eclipseApproved, extensions = p.factoryApproved;
+		log.accept(p.name + "  삭제 선택 변경  ·  임시 사본에서 Ant와 Gradle을 다시 빌드합니다.");
+		Verify(p, project -> encoding, project -> libraries, project -> extensions, p.clean, new LinkedHashSet<>(selected));
+		return p.Ready() && p.clean != null && p.clean.selected.equals(selected);
+	}
+
+	private void Verify(Project p, Predicate<Project> approveEncoding, Predicate<Project> approveEclipse, Predicate<Project> approveFactory,
+			CleanProject previous, Set<String> selected) {
 		p.Reset();
 		p.strict = options.mode == Project.Mode.BUILD && options.strict;
 		Path temp = null;
 		try {
 			if (!p.Analyzed() || p.script.isEmpty()) {
 				throw new IOException(p.Review().isEmpty() ? "Gradle 설정 생성 실패. Ant 분석 결과를 확인하세요." : p.Review());
+			}
+			if (options.clean && (options.mode != Project.Mode.BUILD || p.skipAnt)) {
+				throw new IOException("Clean Project는 Ant와 Gradle 빌드 및 비교에 성공한 경우에만 사용할 수 있습니다. 검증을 생략하려면 Clean Project를 해제하세요.");
+			}
+			if (options.clean) {
+				Apply.CheckGradle(p);
 			}
 			if (p.eclipse.NeedsApproval()) {
 				if (approveEclipse == null || !approveEclipse.test(p)) {
@@ -378,15 +414,24 @@ final class Builds implements AutoCloseable {
 			if (!p.fingerprint.equals(snapshot)) {
 				throw new IOException("분석 후 원본 변경. 재분석 필요");
 			}
-			// 원본에 있던 Gradle 설정이나 빌드 결과가 검증에 사용되지 않도록 사본에서만 제거
-			for (String name : Arrays.asList("build.gradle", "settings.gradle", "build.gradle.kts", "settings.gradle.kts",
-					"build.gradle.dcl", "settings.gradle.dcl", "buildSrc", "gradle", "gradle.properties", "build-gradle")) {
-				Safe.RemoveTree(Safe.Local(work, name));
+			if (!options.clean) {
+				// 원본에 있던 Gradle 설정이나 빌드 결과가 검증에 사용되지 않도록 사본에서만 제거
+				for (String name : Arrays.asList("build.gradle", "settings.gradle", "build.gradle.kts", "settings.gradle.kts",
+						"build.gradle.dcl", "settings.gradle.dcl", "buildSrc", "gradle", "gradle.properties", "build-gradle")) {
+					Safe.RemoveTree(Safe.Local(work, name));
+				}
 			}
 			// 적용 후와 동일하게 Gradle 사본의 소스를 먼저 변환하고 JAR에도 변환된 소스를 포함
 			p.eclipse.Prepare(p, work);
 			p.charset.ConvertCopy(p, work);
-			Apply.Write(work, p);
+			if (options.clean) {
+				p.clean = CleanProject.Prepare(p, work, previous, selected);
+				// 이전 출력 보존을 선택해도 검증은 사본에서 과거 결과 없이 새로 빌드
+				Safe.RemoveTree(Safe.Local(work, "build-gradle"));
+				log.accept(p.name + "  " + p.clean.Summary() + "  ·  임시 사본에만 반영");
+			} else {
+				Apply.Write(work, p);
+			}
 			if (!snapshot.equals(Safe.Snapshot(p.root, antDir))) {
 				throw new IOException("사본 생성 중 원본 변경");
 			}
