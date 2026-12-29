@@ -85,6 +85,9 @@ final class GradleGenerator {
 		}
 		List<String> args = new ArrayList<>(p.args);
 		args.addAll(p.factory.args);
+		if (p.factory.suppress && !args.contains("-proc:none")) {
+			args.add("-proc:none");
+		}
 		if (!args.isEmpty()) {
 			out.append("\toptions.compilerArgs += [").append(Values(args)).append("]\n");
 		}

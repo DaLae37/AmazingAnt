@@ -201,6 +201,9 @@ final class Builds implements AutoCloseable {
 			throw new IOException("Eclipse 의존성 또는 어노테이션 프로세서 미승인");
 		}
 		boolean ant = task == null;
+		if (ant && p.skipAnt) {
+			throw new IOException("clean 삭제 작업이 포함된 Ant Target은 자동 실행하지 않습니다.");
+		}
 		ProcessBuilder builder = new ProcessBuilder(Tool(ant, work, p, task)).directory(work.toFile()).redirectErrorStream(true);
 		Map<String, String> env = builder.environment();
 		// 사용자 환경에 설정된 JVM 옵션이나 Gradle 초기화 스크립트가 검증에 영향을 주지 않도록 분리
@@ -265,7 +268,9 @@ final class Builds implements AutoCloseable {
 		}
 		List<String> original = new ArrayList<>(expected);
 		original.removeAll(p.eclipse.added);
+		original.removeAll(p.dependencies.added);
 		p.result.classpath = "Ant 명시 " + original + (p.eclipse.added.isEmpty() ? "" : " / Eclipse 추가 " + p.eclipse.added)
+				+ (p.dependencies.added.isEmpty() ? "" : " / Manifest 추가 " + p.dependencies.added)
 				+ " / Ant 실행 " + (next ? ant : "확인 불가") + " / Gradle 실행 " + gradle;
 		if (!expected.equals(gradle) || next && !ant.equals(gradle)) {
 			p.result.types.add("라이브러리 불일치");
@@ -321,23 +326,23 @@ final class Builds implements AutoCloseable {
 		Path temp = null;
 		try {
 			if (!p.Analyzed() || p.script.isEmpty()) {
-				throw new IOException("수동 검토 필요 " + (p.charset.errors.isEmpty() ? p.review : p.charset.errors));
+				throw new IOException(p.Review().isEmpty() ? "Gradle 설정 생성 실패. Ant 분석 결과를 확인하세요." : p.Review());
 			}
 			if (p.eclipse.NeedsApproval()) {
 				if (approveEclipse == null || !approveEclipse.test(p)) {
-					throw new IOException("Eclipse JAR 사용 미승인");
+					throw new IOException("IDE JAR 사용 미승인");
 				}
 				Safe.Check();
 				p.eclipseApproved = true;
-				log.accept(p.name + "  Eclipse JAR 사용 승인  추가 " + p.eclipse.added.size() + "개 / 복사 " + p.eclipse.libraryCopies + "개");
+				log.accept(p.name + "  IDE JAR 사용 승인  추가 " + p.eclipse.added.size() + "개 / 복사 " + p.eclipse.libraryCopies + "개");
 			}
 			if (!p.factory.jars.isEmpty()) {
 				if (approveFactory == null || !approveFactory.test(p)) {
-					throw new IOException("어노테이션 프로세서 사용 미승인");
+					throw new IOException("컴파일러 확장 사용 미승인  → 신뢰할 수 있는 경우에만 다시 변환하고 실행을 허용하세요.");
 				}
 				Safe.Check();
 				p.factoryApproved = true;
-				log.accept(p.name + "  어노테이션 프로세서 경로 승인  " + p.factory.jars.size() + "개");
+				log.accept(p.name + "  컴파일러 확장 경로 승인  " + p.factory.jars.size() + "개");
 			}
 			p.eclipse.Check();
 			if (!p.charset.changes.isEmpty()) {
@@ -348,13 +353,19 @@ final class Builds implements AutoCloseable {
 				p.encodingApproved = true;
 				log.accept(p.name + "  소스 인코딩 변환 승인  " + p.charset.Status());
 			}
-			if (options.mode == Project.Mode.SKIP) {
+			if (options.mode == Project.Mode.SKIP || p.skipAnt) {
 				if (!p.fingerprint.equals(Safe.Snapshot(p.root, null))) {
 					throw new IOException("분석 후 원본 변경. 재분석 필요");
 				}
 				p.ant = p.gradle = "생략";
 				p.verifiedFingerprint = p.fingerprint;
 				p.skipped = true;
+				if (p.skipAnt) {
+					p.ant = "실행 제외";
+					p.reason = "clean 포함  ·  삭제 작업 없이 Gradle로 강제 전환할 수 있습니다.";
+				} else if (!p.warnings.isEmpty()) {
+					p.reason = "의존성 확인이 필요합니다. 빌드로 검증하거나 주의사항을 확인하고 강제 전환하세요.";
+				}
 				return;
 			}
 			temp = Files.createTempDirectory("AmazingAnt-").toRealPath();
@@ -430,6 +441,17 @@ final class Builds implements AutoCloseable {
 			throw e;
 		} catch (IOException | RuntimeException e) {
 			p.reason = Safe.Error(e);
+			if (p.ant.equals("실패") || p.gradle.equals("실패")) {
+				// 빌드가 실패해도 원본과 승인된 외부 파일이 그대로이면 사용자가 강제 전환을 선택할 수 있음
+				try {
+					p.eclipse.Check();
+					Apply.CheckUnchanged(p);
+					p.verifiedFingerprint = p.fingerprint;
+					p.reason += "  → " + (p.ant.equals("실패") ? "Ant" : "Gradle") + " 로그를 확인하세요.";
+				} catch (IOException changed) {
+					p.reason = Safe.Error(changed);
+				}
+			}
 		} finally {
 			if (temp != null) {
 				try {

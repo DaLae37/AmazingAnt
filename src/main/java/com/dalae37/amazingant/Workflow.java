@@ -23,7 +23,10 @@ final class Workflow {
 			Project p = AntAnalyzer.Analyze(dir, target, encodings);
 			projects.add(p);
 			progress.Update(p.name, projects.size(), roots.size(), p.Analyzed());
-			log.accept(p.name + "  " + p.Analysis() + "  " + String.join(", ", p.review));
+			log.accept(p.name + "  " + (p.Analyzed() ? p.Analysis() : p.Review()));
+			if (!p.warnings.isEmpty()) {
+				log.accept(p.Warning());
+			}
 			if (p.review.isEmpty()) {
 				log.accept(p.name + "  " + p.charset.Status());
 			}

@@ -44,7 +44,7 @@ final class SourceEncoding {
 		Set<Path> seen = new HashSet<>();
 		for (Project.Files source : p.sources) {
 			Path dir = Safe.Local(p.root, source.dir);
-			try (Stream<Path> stream = Files.walk(dir)) {
+			try (Stream<Path> stream = Safe.Paths(dir, null).stream()) {
 				Iterator<Path> it = stream.iterator();
 				while (it.hasNext()) {
 					Safe.Check();
@@ -67,7 +67,7 @@ final class SourceEncoding {
 					}
 					result.total++;
 					try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-						result.Inspect(path, Safe.Read(in, LIMIT), target);
+						result.Inspect(path, Safe.Read(in, LIMIT), target, p.junit);
 					} catch (IOException e) {
 						result.errors.add(path + "  " + Safe.Error(e));
 					}
@@ -153,7 +153,7 @@ final class SourceEncoding {
 		}
 	}
 
-	private void Inspect(String path, byte[] data, Charset encoding) {
+	private void Inspect(String path, byte[] data, Charset encoding, EclipseJUnit junit) {
 		boolean ascii = true;
 		for (byte b : data) {
 			if (b < 0) {
@@ -181,6 +181,9 @@ final class SourceEncoding {
 		}
 		if (bom) {
 			text = text.substring(1);
+		}
+		if (junit.present) {
+			junit.Inspect(path, text);
 		}
 		String label = ascii ? "ASCII" : bom ? "UTF-8 BOM" : from;
 		if (from.equals("MS949") && !ascii && text.equals(Decode(data, Charset.forName("EUC-KR")))) {
@@ -217,7 +220,7 @@ final class SourceEncoding {
 		if (!work.equals(work.toRealPath()) || work.startsWith(p.root) || p.root.startsWith(work)) {
 			throw new IOException("원본 프로젝트에서는 컴파일 설정 변경 불가");
 		}
-		if (changes.isEmpty() && target.equals(p.encoding) && !p.eclipse.NeedsApproval() && p.factory.jars.isEmpty()) {
+		if (changes.isEmpty() && target.equals(p.encoding) && !p.eclipse.NeedsApproval() && !p.dependencies.changed && p.factory.jars.isEmpty() && !p.factory.suppress) {
 			return;
 		}
 		Path xml = Safe.Local(work, p.compileFile);

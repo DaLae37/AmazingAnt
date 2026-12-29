@@ -47,6 +47,10 @@ final class Fixtures {
 
 	// 외부 도구 없이 테스트용 프로세서를 만들고 컴파일 시 전달된 설정을 생성 클래스에 반영
 	static Path Processor(Path scratch) throws IOException {
+		return Processor(scratch, false);
+	}
+
+	static Path Processor(Path scratch, boolean helper) throws IOException {
 		Path source = Write(scratch.resolve("Generator.java"), "package fixture;\n"
 				+ "import javax.annotation.processing.*;\n"
 				+ "import javax.lang.model.SourceVersion;\n"
@@ -60,6 +64,7 @@ final class Fixtures {
 				+ "\tpublic boolean process(Set<? extends TypeElement> types, RoundEnvironment round) {\n"
 				+ "\t\tif (generated || round.processingOver()) return false;\n"
 				+ "\t\tgenerated = true;\n"
+				+ (helper ? "\t\ttry { Class.forName(\"support.Answer\"); } catch (ClassNotFoundException e) { throw new IllegalStateException(e); }\n" : "")
 				+ "\t\tint value = \"ok\".equals(processingEnv.getOptions().get(\"demoFlag\")) ? 37 : 0;\n"
 				+ "\t\ttry (Writer out = processingEnv.getFiler().createSourceFile(\"generated.Answer\").openWriter()) {\n"
 				+ "\t\t\tout.write(\"package generated; public class Answer { public static int value() { return \" + value + \"; } }\");\n"

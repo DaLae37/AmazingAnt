@@ -10,14 +10,20 @@ final class EclipseFactory {
 	final Set<String> jars = new LinkedHashSet<>();
 	final List<String> args = new ArrayList<>();
 	private final List<String> details = new ArrayList<>();
-	boolean batch;
+	private final Set<Path> excluded = new HashSet<>();
+	boolean batch, implicit, disabled, suppress;
 
 	String Summary() {
-		return String.join("\n", details);
+		if (jars.isEmpty()) {
+			return String.join("\n", details);
+		}
+		return String.join("\n", details) + "\n컴파일러 확장 경로  " + jars;
 	}
 
-	void Providers(String name, Set<String> processors) {
-		details.add(name + "  " + processors);
+	void Providers(String name, String service, Set<String> classes, String hash) {
+		String type = service.equals(Archive.PROCESSOR) ? "어노테이션 프로세서"
+				: service.equals(Archive.PLUGIN) ? "javac 플러그인" : "이전 APT 서비스 (등록 정보 유지)";
+		details.add(type + "  " + name + "  " + classes + "\nSHA-256  " + hash);
 	}
 
 	private static Properties Settings(Project p, String file) throws IOException {
@@ -88,47 +94,87 @@ final class EclipseFactory {
 		}
 	}
 
+	boolean Excluded(Project p, String name) throws IOException {
+		return disabled || excluded.contains(p.eclipse.Original(p, name)) || excluded.contains(Safe.Local(p.root, name));
+	}
+
+	void ImplicitOptions(Project p) throws IOException {
+		Properties apt = Settings(p, "org.eclipse.jdt.apt.core.prefs");
+		Properties java = Settings(p, "org.eclipse.jdt.core.prefs");
+		disabled = !Enabled(apt.getProperty(APT + "aptEnabled", "true"))
+				|| !Enabled(java.getProperty("org.eclipse.jdt.core.compiler.processAnnotations", "enabled"));
+		if (!disabled && !p.args.contains("-proc:none") && args.isEmpty()) {
+			Options(apt);
+		}
+	}
+
 	void Scan(Project p) throws IOException {
 		Path file = Safe.Local(p.root, ".factorypath");
 		if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
 			return;
 		}
 		details.add("Eclipse .factorypath");
+		String location = ".factorypath";
+		String fix = "최상위 요소가 <factorypath>인 XML인지 확인하고 DOCTYPE과 외부 엔티티는 제외하세요.";
 		try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
 			Element root = Safe.Xml(Safe.Read(in, 2 * Safe.MB));
 			if (!root.getTagName().equals("factorypath")) {
 				throw new IOException("XML 형식 확인 필요");
 			}
+			location = ".settings/org.eclipse.jdt.apt.core.prefs";
+			fix = "Eclipse 프로젝트 속성의 Java Compiler → Annotation Processing에서 어노테이션 처리 사용 여부를 확인하세요.";
 			Properties apt = Settings(p, "org.eclipse.jdt.apt.core.prefs");
+			location = ".settings/org.eclipse.jdt.core.prefs";
 			Properties java = Settings(p, "org.eclipse.jdt.core.prefs");
+			location = ".settings  ·  org.eclipse.jdt.apt.core.prefs의 aptEnabled 및 org.eclipse.jdt.core.prefs의 processAnnotations";
 			if (!Enabled(apt.getProperty(APT + "aptEnabled", "true"))
 					|| !Enabled(java.getProperty("org.eclipse.jdt.core.compiler.processAnnotations", "enabled"))) {
+				this.disabled = true;
 				details.add("어노테이션 처리 사용 안 함");
 				return;
 			}
-			int disabled = 0;
+			int disabled = 0, index = 0;
 			for (Element entry : Safe.Children(root)) {
 				Safe.Check();
+				location = ".factorypath  ·  " + entry.getTagName() + " " + (++index) + "  "
+						+ EclipseClasspath.Attribute(entry, "kind") + "  " + EclipseClasspath.Attribute(entry, "id");
+				fix = "factorypathentry의 kind와 id를 확인하고 enabled를 true 또는 false로 지정하세요.";
 				if (!entry.getTagName().equals("factorypathentry") || !Safe.Children(entry).isEmpty()) {
 					throw new IOException("프로세서 항목 확인 필요");
 				}
+				String kind = entry.getAttribute("kind"), id = entry.getAttribute("id").replace('\\', '/');
 				if (!Enabled(entry.getAttribute("enabled"))) {
 					disabled++;
+					// 비활성 항목은 파일을 열거나 복사하지 않고 일반 클래스패스에서 재등록되는 경우만 방지
+					try {
+						if (kind.equals("EXTJAR")) {
+							excluded.add(EclipseClasspath.Resolve(p.root, id));
+						} else if (kind.equals("WKSPJAR")) {
+							excluded.add(Workspace(p, id));
+						}
+					} catch (IOException | IllegalArgumentException ignored) {
+						// 현재 프로젝트에서 해석할 수 없는 비활성 항목
+					}
 					continue;
 				}
-				String kind = entry.getAttribute("kind"), id = entry.getAttribute("id").replace('\\', '/');
 				Path source;
+				fix = "Eclipse의 Java Compiler → Annotation Processing → Factory Path에서 신뢰하는 프로세서 JAR을 지정하세요."
+						+ " 외부 파일은 EXTJAR, 워크스페이스 파일은 WKSPJAR로 등록하세요.";
 				if (kind.equals("EXTJAR")) {
 					source = EclipseClasspath.Resolve(p.root, id);
 				} else if (kind.equals("WKSPJAR")) {
+					fix = "id를 /프로젝트명/lib/파일명.jar 형식으로 지정하고 해당 프로젝트와 JAR이 같은 워크스페이스에 있는지 확인하세요.";
 					source = Workspace(p, id);
 				} else {
 					throw new IOException("지원하지 않는 프로세서 종류  " + kind);
 				}
+				fix = "runInBatchMode를 true 또는 false로 지정하세요.";
 				if (entry.hasAttribute("runInBatchMode") && Enabled(entry.getAttribute("runInBatchMode"))) {
 					batch = true;
 				}
+				fix = "프로세서 JAR을 복구하거나 id를 읽을 수 있는 파일 경로로 수정하세요. lib에 복사할 때 같은 이름의 파일과 충돌하지 않아야 합니다.";
 				String name = p.eclipse.Add(p, source, true);
+				p.libraryLocations.putIfAbsent(name, location);
 				jars.add(name);
 				details.add("프로세서 경로  " + source + "\n    → " + name);
 			}
@@ -137,22 +183,29 @@ final class EclipseFactory {
 			}
 			if (!jars.isEmpty()) {
 				if (p.args.contains("-proc:none")) {
+					location = ".factorypath  ·  Ant javac의 -proc:none";
+					fix = "프로세서가 필요하면 Ant의 -proc:none 옵션을 제거하고, 사용하지 않으면 .factorypath에서 해당 항목의 enabled를 false로 설정하세요.";
 					throw new IOException("Ant -proc:none과 프로세서 설정 충돌");
 				}
+				location = ".settings/org.eclipse.jdt.apt.core.prefs  ·  " + APT + "processorOptions";
+				fix = "동일한 옵션을 중복 지정하지 말고 경로나 민감정보가 포함된 옵션은 제외하세요.";
 				Options(apt);
 				if (batch) {
 					details.add("전체 컴파일");
 				}
 			}
 		} catch (IOException | IllegalArgumentException e) {
-			String reason = ".factorypath  " + Safe.Error(e);
-			details.add(reason);
-			p.review.add(reason);
+			details.add(p.Issue(true, location, Safe.Error(e), fix));
 		}
 	}
 
 	// 승인한 프로세서만 임시 Ant 빌드에 사용하고 생성된 소스는 JAR 입력과 분리
 	void Configure(Project p, Element javac, Path work) throws IOException {
+		if (suppress && !p.args.contains("-proc:none")) {
+			Element arg = javac.getOwnerDocument().createElement("compilerarg");
+			arg.setAttribute("value", "-proc:none");
+			javac.appendChild(arg);
+		}
 		if (jars.isEmpty()) {
 			return;
 		}

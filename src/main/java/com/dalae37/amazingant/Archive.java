@@ -10,7 +10,9 @@ import java.util.zip.*;
 
 final class Archive {
 	static final String PROCESSOR = "META-INF/services/javax.annotation.processing.Processor";
-	final Set<String> processors = new LinkedHashSet<>();
+	static final String PLUGIN = "META-INF/services/com.sun.source.util.Plugin";
+	static final String LEGACY = "META-INF/services/com.sun.mirror.apt.AnnotationProcessorFactory";
+	final Map<String, Set<String>> services = new LinkedHashMap<>();
 
 	static final class Entry {
 		String hash, version = "", textHash, encoding;
@@ -92,13 +94,13 @@ final class Archive {
 					continue;
 				}
 				boolean manifest = name.equalsIgnoreCase("META-INF/MANIFEST.MF");
-				boolean processor = library && name.equals(PROCESSOR);
+				boolean service = library && (name.equals(PROCESSOR) || name.equals(PLUGIN) || name.equals(LEGACY));
 				boolean pom = library && (name.endsWith("/pom.properties") || name.endsWith("/pom.xml")
 						|| name.equals("pom.xml") || name.equals("pom.properties"));
-				if ((processor || pom || manifest) && (size > 2 * Safe.MB || (metaSize += size) > 8 * Safe.MB)) {
+				if ((service || pom || manifest) && (size > 2 * Safe.MB || (metaSize += size) > 8 * Safe.MB)) {
 					throw new IOException("JAR 메타데이터 제한 초과");
 				}
-				ByteArrayOutputStream meta = processor || pom || manifest ? new ByteArrayOutputStream() : null;
+				ByteArrayOutputStream meta = service || pom || manifest ? new ByteArrayOutputStream() : null;
 				byte[] source = compareSources && name.endsWith(".java") && size <= SourceEncoding.LIMIT ? new byte[(int)size] : null;
 				byte[] header = new byte[8];
 				MessageDigest digest = Safe.Digest();
@@ -153,16 +155,27 @@ final class Archive {
 					Manifest mf = new Manifest(new ByteArrayInputStream(meta.toByteArray()));
 					archive.Attributes("", mf.getMainAttributes());
 					mf.getEntries().forEach((key, attrs) -> archive.Attributes(key + " / ", attrs));
-				} else if (processor) {
-					// 분석할 때 클래스는 로딩하지 않고 서비스 파일에 등록된 프로세서 이름만 확인
-					for (String line : new String(meta.toByteArray(), StandardCharsets.UTF_8).split("\\r?\\n")) {
+				} else if (service) {
+					// 분석할 때 클래스는 로딩하지 않고 서비스 파일에 등록된 컴파일러 확장 이름만 확인
+					Set<String> providers = new LinkedHashSet<>();
+					String text = SourceEncoding.Decode(meta.toByteArray(), StandardCharsets.UTF_8);
+					if (text == null || text.matches("(?s).*[\\p{Cntrl}&&[^\\t\\r\\n]].*")) {
+						throw new IOException("컴파일러 확장 등록 파일의 UTF-8 인코딩 확인 필요  " + name);
+					}
+					for (String line : text.split("\\r\\n?|\\n")) {
 						String provider = line.split("#", 2)[0].trim();
 						if (!provider.isEmpty()) {
 							if (provider.length() > 512 || !provider.matches("\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*(?:\\.\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*)*")) {
-								throw new IOException("프로세서 등록 형식 확인 필요");
+								throw new IOException("컴파일러 확장 등록 형식 확인 필요  " + name);
 							}
-							archive.processors.add(provider);
+							providers.add(provider);
 						}
+					}
+					if (providers.size() > 512) {
+						throw new IOException("컴파일러 확장 등록 항목 확인 필요  " + name);
+					}
+					if (!providers.isEmpty()) {
+						archive.services.put(name, providers);
 					}
 				} else if (pom) {
 					archive.metadata.put(name, meta.toByteArray());

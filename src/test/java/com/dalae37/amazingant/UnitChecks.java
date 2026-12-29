@@ -247,7 +247,7 @@ public final class UnitChecks {
 		Check(AntAnalyzer.Analyze(root, "").review.isEmpty(), "include");
 		Write(xml, start.replace("srcdir='src'", "srcdir='src' classpath='lib/missing.jar'") + end);
 		Project p = AntAnalyzer.Analyze(root, "");
-		Check(!p.review.isEmpty() && p.libraries.get(0).status.equals("누락"), p.review);
+		Check(!p.warnings.isEmpty() && p.libraries.get(0).status.equals("누락"), p.warnings);
 		Apply.Run(p, true, false);
 		Check(!Files.exists(root.resolve("build.gradle")), "실패 프로젝트 적용 차단");
 		Reject(() -> Safe.Relative("C:\\external"));
@@ -416,7 +416,9 @@ public final class UnitChecks {
 			Check(!files.iterator().hasNext(), "Eclipse 설정 복구 후 임시 폴더 정리");
 		}
 		Path scm = Write(settings.resolve(".svn/entries"), "keep");
-		Check(!AntAnalyzer.Analyze(source, "").Analyzed() && Files.exists(scm), "설정 내부의 형상관리 정보 보호");
+		Project protectedSettings = AntAnalyzer.Analyze(source, "");
+		Check(protectedSettings.Analyzed() && !protectedSettings.eclipseFiles.contains(".settings")
+				&& Files.exists(scm), "설정 내부의 형상관리 정보 보호");
 		Files.delete(scm);
 		Files.delete(scm.getParent());
 		Files.delete(source.resolve(".classpath"));
@@ -753,11 +755,17 @@ public final class UnitChecks {
 			EclipseSettings(temp.resolve("eclipse-settings"));
 			LaunchSettings(temp.resolve("launch"));
 			FactorySettings(temp.resolve("factory"));
+			ScmChecks.Run(temp.resolve("scm"));
+			DependencyChecks.Run(temp.resolve("dependencies"));
+			JunitChecks.Run(temp.resolve("junit"));
+			ForceChecks.Run(temp.resolve("force"));
+			IdeChecks.Run(temp.resolve("ide"));
+			IdeChecks.Guidance(temp.resolve("guidance"));
 			SharedChecks(temp.resolve("shared"));
 			Settings(temp.resolve("preferences"));
 			Tools(temp.resolve("tools"));
 			DockIcon();
-			System.out.println("단위 검사 " + count + "건 통과");
+			System.out.println("기존 단위 검사 " + count + "건 및 추가 호환성 검사 통과");
 		} finally {
 			Safe.RemoveTree(temp);
 		}

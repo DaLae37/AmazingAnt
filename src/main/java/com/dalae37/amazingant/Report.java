@@ -16,6 +16,12 @@ final class Report {
 		row.put("JAR", p.jar);
 		row.put("분석 결과", p.Summary());
 		row.put("수동 검토", p.review);
+		row.put("전환 전 확인", p.warnings);
+		row.put("IDE 라이브러리", p.ide.Summary());
+		row.put("JUnit 4", p.junit.Summary());
+		row.put("JAR Class-Path", p.dependencies.Summary());
+		row.put("강제 전환", p.forced);
+		row.put("컴파일러 확장 승인", p.factoryApproved);
 		row.put("라이브러리 개수", p.libraries.size());
 		List<Map<String, Object>> libraries = new ArrayList<>();
 		for (Libraries.Library lib : p.libraries) {

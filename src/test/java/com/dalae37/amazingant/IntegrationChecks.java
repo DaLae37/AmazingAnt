@@ -152,7 +152,10 @@ public final class IntegrationChecks {
 		UnitChecks.Library(parent.resolve(".git/protected.jar"), "1");
 		UnitChecks.Jar(parent.resolve("shared/processor.jar"),
 				Collections.singletonMap("META-INF/services/javax.annotation.processing.Processor", new byte[]{1}), false);
-		for (String name : Arrays.asList("../shared/missing.jar", "../shared/broken.jar", "../.git/protected.jar", "../shared/processor.jar",
+		UnitChecks.Write(file, "<classpath><classpathentry kind='lib' path='../shared/missing.jar'/></classpath>");
+		Project missing = AntAnalyzer.Analyze(root, "");
+		Check(missing.Analyzed() && missing.warnings.toString().contains("missing.jar") && missing.classpath.isEmpty(), missing.Summary());
+		for (String name : Arrays.asList("../shared/broken.jar", "../.git/protected.jar", "../shared/processor.jar",
 				"../shared/../shared/support.jar", "//server/share/support.jar", "file:///shared/support.jar")) {
 			UnitChecks.Write(file, "<classpath><classpathentry kind='lib' path='" + name + "'/></classpath>");
 			Project p = AntAnalyzer.Analyze(root, "");
@@ -557,6 +560,17 @@ public final class IntegrationChecks {
 		Distribution();
 		Path temp = Files.createTempDirectory("AmazingAnt-test-").toRealPath();
 		try {
+			if (args.length == 0 || args[0].equals("compat")) {
+				DependencyChecks.Build(temp.resolve("dependencies"));
+				DependencyChecks.External(temp.resolve("external"));
+				JunitChecks.Build(temp.resolve("junit"));
+				ForceChecks.Build(temp.resolve("force"));
+				IdeChecks.Build(temp.resolve("ide"));
+				IdeChecks.Unresolved(temp.resolve("unresolved"));
+				if (args.length > 0) {
+					return;
+				}
+			}
 			FactoryLaunch(temp.resolve("factory"));
 			if (args.length == 1 && args[0].equals("factory")) {
 				return;

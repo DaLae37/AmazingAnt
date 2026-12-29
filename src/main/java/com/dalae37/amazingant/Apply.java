@@ -36,6 +36,13 @@ final class Apply {
 		Run(p, skipConfirmed, strict, afterFirst, () -> {});
 	}
 
+	static void CheckUnchanged(Project p) throws IOException {
+		if (!p.fingerprint.equals(Safe.Snapshot(p.root, null))) {
+			Changed(p, "원본 변경. 재분석 필요");
+			throw new IOException(p.reason);
+		}
+	}
+
 	static void CheckSource(Project p, String snapshot) throws IOException {
 		if (!p.verifiedFingerprint.equals(snapshot)) {
 			Changed(p, "변환 후 원본 변경. 재분석 필요");
@@ -80,9 +87,20 @@ final class Apply {
 				p.eclipse.Copy(name, next);
 				Safe.Check();
 				Path target = Safe.Local(p.root, name);
-				if (!lib.equals(target.getParent()) || !lib.equals(lib.toRealPath())
-						|| !Files.isDirectory(lib, LinkOption.NOFOLLOW_LINKS)) {
+				if (!target.startsWith(lib) || !lib.equals(lib.toRealPath()) || !Files.isDirectory(lib, LinkOption.NOFOLLOW_LINKS)) {
 					throw new IOException("라이브러리 복사 경로 변경 " + name);
+				}
+				// 이번에 만든 하위 폴더만 기록해 실패 시 파일부터 역순으로 제거
+				Path parent = lib;
+				for (Path part : lib.relativize(target.getParent())) {
+					parent = parent.resolve(part);
+					if (Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) {
+						Files.createDirectory(parent);
+						created.put(parent, new Created(parent));
+					}
+					if (!Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS) || !parent.equals(parent.toRealPath())) {
+						throw new IOException("라이브러리 복사 폴더 변경 " + name);
+					}
 				}
 				Files.move(next, target);
 				created.put(target, new Created(target, p.eclipse.hashes.get(name)));
@@ -126,11 +144,53 @@ final class Apply {
 		}
 	}
 
+	// 분석 후 .svn 등이 새로 생겨도 형상관리 폴더가 통째로 이동하지 않도록 일반 파일과 빈 폴더만 처리
+	private static void MoveSettings(Project p, String name, Path staging, Map<Path, Path> moved) throws IOException {
+		List<Path> protectedPaths = new ArrayList<>();
+		List<Path> paths = Safe.Paths(Safe.Local(p.root, name), protectedPaths);
+		if (!protectedPaths.isEmpty()) {
+			Changed(p, "설정 폴더에 형상관리 정보 또는 캐시가 추가되었습니다. 재분석하세요.  " + p.root.relativize(protectedPaths.get(0)));
+			throw new IOException(p.reason);
+		}
+		for (Path source : paths) {
+			Safe.Check();
+			Path backup = Safe.Local(p.backupPath, p.root.relativize(source).toString());
+			Path target = staging.resolve(String.valueOf(moved.size()));
+			if (!source.equals(source.toRealPath())) {
+				throw new IOException("설정 경로 변경 " + name);
+			}
+			if (Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(backup, LinkOption.NOFOLLOW_LINKS)) {
+				Files.move(source, target);
+			} else if (p.eclipseFiles.contains(name) && Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
+					&& Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) {
+				// 바로 위에서 확인한 뒤 다른 작업이 파일을 만들더라도 비어 있지 않으면 삭제 실패
+				Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS);
+				try {
+					Files.delete(source);
+				} catch (IOException | RuntimeException e) {
+					Files.delete(target);
+					throw e;
+				}
+			} else {
+				throw new IOException("설정 경로 변경 " + name);
+			}
+			moved.put(source, target);
+		}
+	}
+
 	static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst, Step afterRemoval) {
-		if ("적용 완료".equals(p.applied)) {
+		Run(p, skipConfirmed, strict, afterFirst, afterRemoval, false);
+	}
+
+	static void Force(Project p) {
+		Run(p, true, p.strict, () -> {}, () -> {}, true);
+	}
+
+	private static void Run(Project p, boolean skipConfirmed, boolean strict, Step afterFirst, Step afterRemoval, boolean force) {
+		if (p.appliedPath != null) {
 			return;
 		}
-		if (!p.checked || (!p.skipped && !p.Evaluate(strict)) || !p.Ready()) {
+		if (!p.checked || (force ? !p.Forceable() : (!p.skipped && !p.Evaluate(strict)) || !p.Ready())) {
 			p.applied = Project.NEEDS_VERIFICATION;
 			return;
 		}
@@ -169,15 +229,7 @@ final class Apply {
 			settings.addAll(p.eclipseFiles);
 			for (String name : settings) {
 				Safe.Check();
-				Path source = Safe.Local(p.root, name);
-				// .settings는 빈 폴더도 복구할 수 있도록 디렉터리 전체를 한 번에 이동
-				boolean directory = name.equals(".settings") && p.eclipseFiles.contains(name);
-				if (!source.equals(source.toRealPath()) || !(directory ? Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
-						: Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS))) {
-					throw new IOException("설정 경로 변경 " + name);
-				}
-				Path file = Files.move(source, staging.resolve(String.valueOf(moved.size())));
-				moved.put(source, file);
+				MoveSettings(p, name, staging, moved);
 				afterRemoval.Run();
 			}
 			if (!p.verifiedFingerprint.equals(Safe.Snapshot(p.backupPath, null))) {
@@ -188,7 +240,8 @@ final class Apply {
 			CheckCreated(created);
 			Safe.Check();
 			p.appliedPath = p.root;
-			p.applied = "적용 완료";
+			p.forced = force;
+			p.applied = force ? "강제 전환 완료" : "적용 완료";
 		} catch (IOException | RuntimeException e) {
 			// Windows JDK 8에서 취소 신호가 남아 있으면 롤백 대상 파일을 읽을 때 채널이 닫힘
 			interrupted = Thread.interrupted() || e instanceof ClosedByInterruptException;
@@ -212,8 +265,10 @@ final class Apply {
 					p.applied += " / 롤백 확인 필요 " + Safe.Error(failure);
 				}
 			}
-			// 변환본을 먼저 제거해야 같은 경로로 기존 소스를 복구할 수 있음
-			for (Map.Entry<Path, Path> entry : moved.entrySet()) {
+			// 변환본을 제거하고 상위 폴더를 먼저 복구한 후 하위 설정과 기존 소스를 복원
+			List<Map.Entry<Path, Path>> restore = new ArrayList<>(moved.entrySet());
+			Collections.reverse(restore);
+			for (Map.Entry<Path, Path> entry : restore) {
 				try {
 					Path path = entry.getKey();
 					if (!path.getParent().equals(path.getParent().toRealPath())) {
@@ -233,7 +288,7 @@ final class Apply {
 					// 복구 중 경합이 발생했다면 원본이 남은 임시 폴더를 보존
 					if (p.appliedPath != null) {
 						for (Path file : moved.values()) {
-							Safe.RemoveTree(file);
+							Files.delete(file);
 						}
 					}
 					Files.delete(staging);

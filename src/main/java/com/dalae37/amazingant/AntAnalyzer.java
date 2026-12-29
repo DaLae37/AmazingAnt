@@ -5,7 +5,6 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.regex.*;
-import java.util.stream.Stream;
 import org.w3c.dom.*;
 
 final class AntAnalyzer {
@@ -18,6 +17,18 @@ final class AntAnalyzer {
 	private static final Pattern VARIABLE = Pattern.compile("\\$\\{([^}]+)}");
 	private static final String TASKS = "property path mkdir javac copy jar description";
 	private int operations;
+
+	// 의존성을 읽지 못하면 해당 단계에서 중단하되 라이브러리 목록 검사는 계속 진행
+	private static final class DependencyError extends IOException {
+		private static final long serialVersionUID = 1L;
+		final String location, fix;
+
+		DependencyError(String location, Exception cause, String fix) {
+			super(Safe.Error(cause), cause);
+			this.location = location;
+			this.fix = fix;
+		}
+	}
 
 	private AntAnalyzer(Project project) {
 		this.project = project;
@@ -58,10 +69,21 @@ final class AntAnalyzer {
 			analyzer.Parse("build.xml", "", false, 0);
 			analyzer.Target(p.target);
 			analyzer.Finish();
-			p.eclipse.Scan(p);
+			try {
+				p.eclipse.Scan(p);
+			} catch (IOException | IllegalArgumentException e) {
+				throw new DependencyError(".classpath", e,
+						"파일을 읽을 수 있는지 확인하고 최상위 <classpath>와 각 <classpathentry>의 XML 형식을 수정하세요.");
+			}
+			p.ide.Scan(p);
 			p.factory.Scan(p);
 			analyzer.EclipseFiles();
+			// Ant가 properties로 읽은 다른 IDE의 설정은 전환 후에도 유지
+			p.antFiles.removeIf(name -> name.startsWith("nbproject/") || name.startsWith(".idea/")
+					|| name.startsWith(".vscode/") || name.endsWith(".iml"));
 			p.charset = SourceEncoding.Scan(p, encodings.getOrDefault(SourceEncoding.Key(p.root), ""));
+		} catch (DependencyError e) {
+			p.Issue(true, e.location, e.getMessage(), e.fix);
 		} catch (IOException | IllegalArgumentException e) {
 			p.review.add(Safe.Error(e));
 		}
@@ -246,7 +268,24 @@ final class AntAnalyzer {
 		}
 		project.notes.add("실행 순서  " + id);
 		for (Element task : Safe.Children(target)) {
-			Task(task);
+			// clean의 단순 폴더 삭제는 변환 대상에서 제외. 원본 Target은 임시 사본에서도 실행하지 않음
+			if (id.equals("clean") && !id.equals(project.target) && task.getTagName().equals("delete")) {
+				Leaf(task, "dir failonerror quiet");
+				String dir = PathAttr(task, "dir");
+				if (dir.equals(".") || dir.isEmpty()) {
+					throw new IOException("clean이 프로젝트 폴더를 삭제하도록 지정되어 있습니다. 삭제 대상을 확인하세요.");
+				}
+				if (!project.skipAnt) {
+					project.warnings.add("clean에 폴더 삭제 작업이 있습니다. Ant 자동 실행과 JAR 비교는 생략합니다."
+							+ " 삭제 작업 없이 전환하려면 강제 전환을 선택하세요.");
+				}
+				project.skipAnt = true;
+				project.notes.add("자동 실행 제외  clean / delete  " + dir);
+			} else if (project.skipAnt && task.getTagName().equals("echo")) {
+				Leaf(task, "message level");
+			} else {
+				Task(task);
+			}
 		}
 		active.remove(id);
 		done.add(id);
@@ -316,7 +355,8 @@ final class AntAnalyzer {
 				Jar(e);
 				break;
 			default:
-				throw new IOException("위험 또는 미지원 Task로 자동 실행 차단 " + tag);
+				throw new IOException("위험 또는 미지원 Task로 자동 실행 차단  " + tag
+						+ "  → 배포, 삭제, 외부 호출이 없는 JAR 전용 Target을 설정하고 다시 분석하세요.");
 		}
 	}
 
@@ -427,14 +467,15 @@ final class AntAnalyzer {
 				if (!Files.isDirectory(dir)) {
 					throw new IOException("라이브러리 디렉터리 누락 " + set.dir);
 				}
-				try (Stream<Path> stream = Files.walk(dir)) {
-					Iterator<Path> it = stream.filter(Files::isRegularFile).sorted().iterator();
-					while (it.hasNext()) {
-						Path path = it.next();
-						String relative = dir.relativize(path).toString().replace('\\', '/');
-						if ((set.includes.isEmpty() || Match(set.includes, relative)) && !Match(set.excludes, relative)) {
-							AddJar(project.root.relativize(path).toString());
-						}
+				List<Path> paths = Safe.Paths(dir, null);
+				Collections.sort(paths);
+				for (Path path : paths) {
+					if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+						continue;
+					}
+					String relative = dir.relativize(path).toString().replace('\\', '/');
+					if ((set.includes.isEmpty() || Match(set.includes, relative)) && !Match(set.excludes, relative)) {
+						AddJar(project.root.relativize(path).toString());
 					}
 				}
 			}
@@ -472,7 +513,12 @@ final class AntAnalyzer {
 		if (Flag(e, "includeantruntime", true)) {
 			project.notes.add("Ant 런타임은 Gradle 의존성에서 제외. 명시한 클래스패스만 확인 가능");
 		}
-		Classpath(e, 0);
+		try {
+			Classpath(e, 0);
+		} catch (IOException | IllegalArgumentException ex) {
+			throw new DependencyError(project.compileFile + "  ·  javac  ·  classpath", ex,
+					"classpathref와 <path id>가 일치하는지 확인하세요. JAR은 프로젝트 상대 경로로 지정하고 fileset의 dir에 실제 폴더를 지정하세요.");
+		}
 		List<String> dirs = new ArrayList<>();
 		if (e.hasAttribute("srcdir")) {
 			dirs.addAll(Arrays.asList(Attr(e, "srcdir").split("[;:]")));
@@ -622,7 +668,7 @@ final class AntAnalyzer {
 		return files;
 	}
 
-	// .settings 디렉터리는 하위 실행 설정도 함께 백업하고 한 번만 이동
+	// .settings 아래에 .svn 등이 있으면 해당 경로와 상위 폴더를 유지하고 나머지만 전환
 	private void EclipseFiles() throws IOException {
 		Set<String> settings = new LinkedHashSet<>(Arrays.asList(".classpath", ".project", ".settings", ".factorypath"));
 		for (String file : Launches()) {
@@ -632,7 +678,8 @@ final class AntAnalyzer {
 					settings.add(file);
 				}
 			} catch (IOException e) {
-				project.review.add(Safe.Error(e));
+				project.Issue(true, file, Safe.Error(e),
+						"Eclipse의 Run Configurations에서 이 실행 설정의 프로젝트, 메인 클래스와 실행 인수를 확인하세요.");
 			}
 		}
 		for (String name : settings) {
@@ -644,20 +691,27 @@ final class AntAnalyzer {
 			if (directory ? !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) : !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
 				throw new IOException("Eclipse 설정 형식 확인 필요  " + name);
 			}
-			// 실제 컴파일 입력이나 JAR 리소스를 설정 파일로 잘못 삭제하지 않도록 확인
-			try (Stream<Path> paths = Files.walk(path)) {
-				Iterator<Path> items = paths.iterator();
-				while (items.hasNext()) {
-					Safe.Check();
-					Path item = items.next();
-					String file = project.root.relativize(item).toString().replace(File.separatorChar, '/');
-					if (Safe.Skip(item) || Files.isSymbolicLink(item) || project.classpath.contains(file)
-							|| project.factory.jars.contains(file) || project.antFiles.contains(file) || Shared(file)) {
-						throw new IOException("Eclipse 설정과 보호 경로 또는 빌드 입력 중복  " + file);
-					}
+			List<Path> protectedPaths = new ArrayList<>();
+			List<Path> items = Safe.Paths(path, protectedPaths);
+			Set<Path> keep = new HashSet<>();
+			for (Path entry : protectedPaths) {
+				project.notes.add("형상관리 정보 또는 캐시 유지  " + project.root.relativize(entry).toString().replace(File.separatorChar, '/'));
+				for (Path dir = entry.getParent(); dir.startsWith(path); dir = dir.getParent()) {
+					keep.add(dir);
 				}
 			}
-			project.eclipseFiles.add(name);
+			for (Path item : items) {
+				Safe.Check();
+				String file = project.root.relativize(item).toString().replace(File.separatorChar, '/');
+				// 실제 컴파일 입력이나 JAR 리소스를 설정 파일로 잘못 삭제하지 않도록 확인
+				if (!Safe.Local(project.root, file).equals(item) || project.classpath.contains(file)
+						|| project.factory.jars.contains(file) || project.antFiles.contains(file) || Shared(file)) {
+					throw new IOException("Eclipse 설정과 빌드 입력 중복  " + file + "  빌드에 필요한 파일을 설정 경로와 분리한 후 재분석하세요.");
+				}
+				if (!keep.contains(item) && (item.equals(path) || keep.contains(item.getParent()))) {
+					project.eclipseFiles.add(file);
+				}
+			}
 		}
 	}
 

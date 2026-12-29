@@ -53,6 +53,13 @@ final class Project {
 	final List<Files> sources = new ArrayList<>(), resources = new ArrayList<>(), contents = new ArrayList<>();
 	final Set<String> classpath = new LinkedHashSet<>();
 	final EclipseClasspath eclipse = new EclipseClasspath();
+	final List<String> warnings = new ArrayList<>();
+	final Map<String, Guidance> guidance = new LinkedHashMap<>();
+	final Map<String, String> libraryLocations = new LinkedHashMap<>();
+	final IdeLibraries ide = new IdeLibraries();
+	boolean forced, skipAnt;
+	final EclipseJUnit junit = new EclipseJUnit();
+	final JarDependencies dependencies = new JarDependencies();
 	final EclipseFactory factory = new EclipseFactory();
 	final EclipseLaunch launch = new EclipseLaunch();
 	final Set<String> antFiles = new LinkedHashSet<>();
@@ -75,13 +82,59 @@ final class Project {
 		name = root.getFileName().toString();
 	}
 
+	// 화면과 보고서에 같은 위치, 원인, 조치를 표시하고 IDE 설정값은 한 줄씩 가림 처리
+	static final class Guidance {
+		final String location, reason, fix;
+
+		Guidance(String location, String reason, String fix) {
+			this.location = Clean(location);
+			this.reason = Clean(reason);
+			this.fix = Clean(fix);
+		}
+
+		private static String Clean(String text) {
+			return Safe.Redact(text.replace('\r', ' ').replace('\n', ' ').replace('\t', ' '));
+		}
+
+		public String toString() {
+			return location + "\n    원인  " + reason + "\n    조치  " + fix;
+		}
+	}
+
+	String Issue(boolean required, String location, String reason, String fix) {
+		return Issue(required, new Guidance(location, reason, fix));
+	}
+
+	String Issue(boolean required, Guidance item) {
+		String text = item.toString();
+		if (guidance.putIfAbsent(text, item) == null) {
+			(required ? review : warnings).add(text);
+		} else if (required && warnings.remove(text)) {
+			review.add(text);
+		}
+		return text;
+	}
+
+	Set<String> Required() {
+		Set<String> issues = new LinkedHashSet<>(review);
+		issues.addAll(charset.errors);
+		return issues;
+	}
+
 	boolean Analyzed() {
 		return review.isEmpty() && charset.errors.isEmpty();
 	}
 
 	boolean Ready() {
-		return (skipped || verified) && !verifiedFingerprint.isEmpty() && Analyzed()
+		return !forced && (skipped && warnings.isEmpty() || verified) && !verifiedFingerprint.isEmpty() && Analyzed()
 				&& (charset.changes.isEmpty() || encodingApproved) && Approved();
+	}
+
+	// 강제 전환도 사본 준비, 사용자 승인과 원본 검사를 통과한 경우에만 허용
+	boolean Forceable() {
+		return appliedPath == null && !verified && !verifiedFingerprint.isEmpty() && Analyzed()
+				&& !script.isEmpty() && !settings.isEmpty() && Approved() && (charset.changes.isEmpty() || encodingApproved)
+				&& (skipped ? !warnings.isEmpty() : result != null || ant.equals("실패") || gradle.equals("실패"));
 	}
 
 	boolean Approved() {
@@ -89,7 +142,7 @@ final class Project {
 	}
 
 	String Analysis() {
-		return Analyzed() ? "분석 완료" : "수동 검토";
+		return !Analyzed() ? "수정 필요 " + Required().size() + "건" : warnings.isEmpty() ? "분석 완료" : "확인 권장 " + warnings.size() + "건";
 	}
 
 	String Status() {
@@ -107,7 +160,7 @@ final class Project {
 
 	// 빌드와 원본 확인까지 끝난 비교 결과에만 현재 검증 기준을 적용
 	boolean Evaluate(boolean strict) {
-		if (result == null || verifiedFingerprint.isEmpty() || !Analyzed() || skipped) {
+		if (forced || result == null || verifiedFingerprint.isEmpty() || !Analyzed() || skipped) {
 			return false;
 		}
 		this.strict = strict;
@@ -133,14 +186,32 @@ final class Project {
 		}
 	}
 
+	String Warning() {
+		return warnings.isEmpty() ? "" : "전환 전 확인  " + warnings.size() + "건\n• " + Safe.Redact(String.join("\n• ", warnings));
+	}
+
+	String Review() {
+		Set<String> issues = Required();
+		if (issues.isEmpty()) {
+			return "";
+		}
+		StringBuilder text = new StringBuilder("수동 검토 필요  " + issues.size() + "건");
+		int number = 0;
+		for (String issue : issues) {
+			text.append("\n").append(++number).append(". ").append(Safe.Redact(issue));
+		}
+		return text.toString();
+	}
+
 	String Summary() {
 		StringJoiner eclipseInfo = new StringJoiner("\n", "\n", "").setEmptyValue("");
-		for (String info : Arrays.asList(eclipse.Summary(), factory.Summary(), launch.Summary())) {
+		for (String info : Arrays.asList(eclipse.Summary(), ide.Summary(), junit.Summary(), dependencies.Summary(), factory.Summary(), launch.Summary())) {
 			if (!info.isEmpty()) {
 				eclipseInfo.add(info);
 			}
 		}
-		return root + "\nTarget  " + target + "\nJAR  " + jar + "\n컴파일 출력  " + classes
+		return (Analyzed() ? "" : Review() + "\n\n") + (warnings.isEmpty() ? "" : Warning() + "\n\n")
+				+ root + "\nTarget  " + target + "\nJAR  " + jar + "\n컴파일 출력  " + classes
 				+ "\n소스  " + sources + "\nsource / target / release  " + source + " / " + level + " / " + release
 				+ "\ndebug / debuglevel / fork  " + debug + " / " + debugLevel + " / " + fork
 				+ "\ndeprecation / nowarn  " + deprecation + " / " + nowarn
@@ -148,6 +219,6 @@ final class Project {
 				+ "\n컴파일러 인수  " + args + "\n클래스패스  " + classpath
 				+ eclipseInfo
 				+ "\n리소스  " + resources + "\nJAR 내용  " + contents + "\nManifest  " + manifest
-				+ "\n\n" + String.join("\n", notes) + "\n" + String.join("\n", review);
+				+ "\n\n" + String.join("\n", notes);
 	}
 }

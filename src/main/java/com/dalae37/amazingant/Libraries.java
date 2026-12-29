@@ -4,7 +4,6 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.regex.*;
-import java.util.stream.Stream;
 import org.w3c.dom.Element;
 
 final class Libraries {
@@ -14,7 +13,8 @@ final class Libraries {
 		final String path;
 		long size;
 		String hash = "", group = "", artifact = "", version = "", evidence = "", status = "정상";
-		String manifest = "";
+		String manifest = "", classPath;
+		final Map<String, Set<String>> services = new LinkedHashMap<>();
 		boolean used, processor;
 		Library(String path) {
 			this.path = path;
@@ -100,65 +100,52 @@ final class Libraries {
 		}
 	}
 
+	// 분석 중에는 확장 클래스를 로딩하지 않고 파일과 서비스 등록 정보만 확인
+	static Library Read(Project p, String name) throws IOException {
+		Library info = new Library(name);
+		Path path = p.eclipse.copies.getOrDefault(name, Safe.Local(p.root, name));
+		if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+			info.status = "누락";
+			return info;
+		}
+		try {
+			info.size = Files.size(path);
+			Archive jar = Archive.Read(path, true);
+			if (!jar.hash.equals(p.eclipse.hashes.getOrDefault(name, jar.hash))) {
+				throw new IOException("분석 도중 외부 JAR 변경");
+			}
+			info.hash = jar.hash;
+			info.classPath = jar.manifest.get("class-path");
+			info.services.putAll(jar.services);
+			Metadata(info, jar);
+		} catch (IOException | IllegalArgumentException e) {
+			info.status = "손상 또는 메타데이터 오류 " + Safe.Error(e);
+		}
+		return info;
+	}
+
 	static void Scan(Project project) throws IOException {
-		// lib 전체를 분석하되 Ant와 Eclipse에서 참조한 JAR만 Gradle 의존성으로 사용
-		Set<String> jars = new LinkedHashSet<>(project.classpath);
-		jars.addAll(project.factory.jars);
-		Set<String> processors = new LinkedHashSet<>(), classes = new HashSet<>();
+		// 실제 입력부터 재귀적으로 분석. lib의 나머지 JAR은 목록과 충돌 검사에만 사용
+		Map<String, Library> jars = new LinkedHashMap<>();
+		project.dependencies.Scan(project, jars);
 		Path lib = Safe.Local(project.root, "lib");
 		if (Files.isDirectory(lib)) {
-			try (Stream<Path> paths = Files.walk(lib)) {
-				paths.filter(p -> p.toString().toLowerCase(Locale.ROOT).endsWith(".jar")).sorted()
-						.forEach(p -> jars.add(project.root.relativize(p).toString().replace('\\', '/')));
-			}
-		}
-		for (String name : jars) {
-			Safe.Check();
-			Library info = new Library(name);
-			info.used = project.classpath.contains(name);
-			info.processor = project.factory.jars.contains(name);
-			project.libraries.add(info);
-			Path path = project.eclipse.copies.getOrDefault(name, Safe.Local(project.root, name));
-			if (!Files.isRegularFile(path)) {
-				info.status = "누락";
-			} else {
-				try {
-					info.size = Files.size(path);
-					Archive jar = Archive.Read(path, true);
-					if (!jar.hash.equals(project.eclipse.hashes.getOrDefault(name, jar.hash))) {
-						throw new IOException("분석 도중 외부 JAR 변경");
+			List<Path> files = Safe.Paths(lib, null);
+			Collections.sort(files);
+			for (Path path : files) {
+				Safe.Check();
+				if (path.toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+					String name = project.root.relativize(path).toString().replace(File.separatorChar, '/');
+					if (!jars.containsKey(name)) {
+						jars.put(name, Read(project, name));
 					}
-					info.hash = jar.hash;
-					Metadata(info, jar);
-					boolean service = jar.files.containsKey(Archive.PROCESSOR);
-					if (info.processor) {
-						processors.addAll(jar.processors);
-						for (String pathName : jar.files.keySet()) {
-							if (pathName.endsWith(".class")) {
-								classes.add(pathName);
-							}
-						}
-						if (!jar.processors.isEmpty()) {
-							project.factory.Providers(name, jar.processors);
-						}
-					}
-					if ((info.used || info.processor) && (service && !info.processor
-							|| jar.files.containsKey("META-INF/services/com.sun.source.util.Plugin")
-							|| jar.files.containsKey("META-INF/services/com.sun.mirror.apt.AnnotationProcessorFactory")
-							|| jar.manifest.containsKey("class-path"))) {
-						project.review.add("암시적 의존성 또는 컴파일러 확장 확인 필요 " + name);
-					}
-				} catch (IOException | IllegalArgumentException e) {
-					info.status = "손상 또는 메타데이터 오류 " + Safe.Error(e);
 				}
 			}
-			if (!"정상".equals(info.status) && (info.used || info.processor)) {
-				project.review.add(name + " " + info.status);
-			}
 		}
-		if (!project.factory.jars.isEmpty() && (processors.isEmpty()
-				|| processors.stream().anyMatch(name -> !classes.contains(name.replace('.', '/') + ".class")))) {
-			project.review.add(".factorypath  표준 어노테이션 프로세서 등록 확인 필요");
+		for (Library info : jars.values()) {
+			info.used = project.classpath.contains(info.path);
+			info.processor = project.factory.jars.contains(info.path);
+			project.libraries.add(info);
 		}
 	}
 

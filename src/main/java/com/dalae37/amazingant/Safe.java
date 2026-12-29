@@ -157,6 +157,49 @@ final class Safe {
 		return SCM.stream().anyMatch(name::equalsIgnoreCase) || name.equalsIgnoreCase(".gradle");
 	}
 
+	// 형상관리 정보와 캐시는 내부를 열지 않음. 설정 전환 시 빈 폴더만 지울 수 있도록 자식부터 반환
+	static List<Path> Paths(Path root, List<Path> protectedPaths) throws IOException {
+		List<Path> paths = new ArrayList<>();
+		Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+			private boolean Keep(Path path) {
+				Check();
+				if (!Skip(path)) {
+					return false;
+				}
+				if (protectedPaths != null) {
+					protectedPaths.add(path);
+				}
+				return true;
+			}
+
+			@Override
+			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attr) {
+				return Keep(dir) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attr) throws IOException {
+				if (!Keep(file)) {
+					if (!attr.isRegularFile() || attr.isSymbolicLink()) {
+						throw new IOException("일반 파일이 아닌 경로 " + file);
+					}
+					paths.add(file);
+				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
+				if (error != null) {
+					throw error;
+				}
+				paths.add(dir);
+				return FileVisitResult.CONTINUE;
+			}
+		});
+		return paths;
+	}
+
 	// 디렉터리 순서와 수정 시각에 관계없이 파일 경로와 내용을 함께 확인
 	static String Snapshot(Path root, Path copy) throws IOException {
 		return Snapshot(root, copy, Collections.emptySet(), Collections.emptyMap());
