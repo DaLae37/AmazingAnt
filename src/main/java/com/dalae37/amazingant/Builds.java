@@ -352,6 +352,7 @@ final class Builds implements AutoCloseable {
 	private void Verify(Project p, Predicate<Project> approveEncoding, Predicate<Project> approveEclipse, Predicate<Project> approveFactory,
 			CleanProject previous, Set<String> selected) {
 		p.Reset();
+		p.cleanRequested = options.clean;
 		p.strict = options.mode == Project.Mode.BUILD && options.strict;
 		Path temp = null;
 		try {
@@ -425,10 +426,7 @@ final class Builds implements AutoCloseable {
 			p.eclipse.Prepare(p, work);
 			p.charset.ConvertCopy(p, work);
 			if (options.clean) {
-				p.clean = CleanProject.Prepare(p, work, previous, selected);
-				// 이전 출력 보존을 선택해도 검증은 사본에서 과거 결과 없이 새로 빌드
-				Safe.RemoveTree(Safe.Local(work, "build-gradle"));
-				log.accept(p.name + "  " + p.clean.Summary() + "  ·  임시 사본에만 반영");
+				CleanProject.CheckWorkspace(p, work);
 			} else {
 				Apply.Write(work, p);
 			}
@@ -457,6 +455,12 @@ final class Builds implements AutoCloseable {
 				p.antFailure = Safe.Error(e);
 				p.antLog += "\n" + p.antFailure;
 				throw new IOException("Ant 빌드 실패  " + p.antFailure, e);
+			}
+			if (options.clean) {
+				p.clean = CleanProject.Prepare(p, work, previous, selected, jar);
+				// 이전 출력 보존을 선택해도 검증은 사본에서 과거 결과 없이 새로 빌드
+				Safe.RemoveTree(Safe.Local(work, "build-gradle"));
+				log.accept(p.name + "  " + p.clean.Summary() + "  ·  임시 사본에만 반영");
 			}
 			log.accept(p.name + "  Gradle Offline 빌드");
 			Path generated = work.resolve("build-gradle/libs").resolve(Paths.get(p.jar).getFileName());
@@ -487,11 +491,13 @@ final class Builds implements AutoCloseable {
 		} catch (IOException | RuntimeException e) {
 			p.reason = Safe.Error(e);
 			if (p.ant.equals("실패") || p.gradle.equals("실패")) {
-				// 빌드가 실패해도 원본과 승인된 외부 파일이 그대로이면 사용자가 강제 전환을 선택할 수 있음
+				// 일반 전환에서만 원본과 승인된 외부 파일을 확인한 뒤 강제 전환을 허용
 				try {
 					p.eclipse.Check();
 					Apply.CheckUnchanged(p);
-					p.verifiedFingerprint = p.fingerprint;
+					if (!options.clean) {
+						p.verifiedFingerprint = p.fingerprint;
+					}
 					p.reason += "  → " + (p.ant.equals("실패") ? "Ant" : "Gradle") + " 로그를 확인하세요.";
 				} catch (IOException changed) {
 					p.reason = Safe.Error(changed);

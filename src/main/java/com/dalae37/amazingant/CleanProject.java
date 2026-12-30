@@ -24,10 +24,15 @@ final class CleanProject {
 	private static final Pattern TEMP = Pattern.compile(".*\\.(tmp|temp|swp|swo)|.*~|\\.ds_store|thumbs\\.db");
 
 	static final class Entry {
-		final boolean directory, selectable, defaultSelected;
+		final boolean directory, selectable, defaultSelected, individual;
 		final String reason;
 
 		Entry(boolean directory, boolean selectable, boolean defaultSelected, String reason) {
+			this(directory, selectable, defaultSelected, reason, false);
+		}
+
+		private Entry(boolean directory, boolean selectable, boolean defaultSelected, String reason, boolean individual) {
+			this.individual = individual;
 			this.directory = directory;
 			this.selectable = selectable;
 			this.defaultSelected = defaultSelected;
@@ -41,12 +46,12 @@ final class CleanProject {
 			}
 			Entry item = (Entry)other;
 			return directory == item.directory && selectable == item.selectable && defaultSelected == item.defaultSelected
-					&& reason.equals(item.reason);
+					&& individual == item.individual && reason.equals(item.reason);
 		}
 
 		@Override
 		public int hashCode() {
-			return Objects.hash(directory, selectable, defaultSelected, reason);
+			return Objects.hash(directory, selectable, defaultSelected, individual, reason);
 		}
 	}
 
@@ -54,9 +59,12 @@ final class CleanProject {
 	final Set<String> selected;
 	final List<String> files, directories;
 	private final String fingerprint;
+	private final Set<String> rebuilt;
 
 	// 화면에서 편집할 선택과 마지막으로 검증한 선택을 분리
-	private CleanProject(Map<String, Entry> entries, Set<String> selected, List<String> files, List<String> directories, String fingerprint) {
+	private CleanProject(Map<String, Entry> entries, Set<String> selected, List<String> files, List<String> directories,
+			String fingerprint, Set<String> rebuilt) {
+		this.rebuilt = Collections.unmodifiableSet(new HashSet<>(rebuilt));
 		this.entries = Collections.unmodifiableMap(entries);
 		this.selected = Collections.unmodifiableSet(selected);
 		this.files = Collections.unmodifiableList(files);
@@ -68,17 +76,59 @@ final class CleanProject {
 		return "Clean Project  ·  파일 " + files.size() + "개, 폴더 " + directories.size() + "개 정리";
 	}
 
-	static CleanProject Prepare(Project p, Path work) throws IOException {
-		return Prepare(p, work, null, null);
-	}
-
-	static CleanProject Prepare(Project p, Path work, CleanProject previous, Set<String> selection) throws IOException {
+	static void CheckWorkspace(Project p, Path work) throws IOException {
 		if (!work.equals(work.toRealPath()) || work.startsWith(p.root) || p.root.startsWith(work)
 				|| Paths.get(System.getProperty("user.home")).toAbsolutePath().normalize().startsWith(p.root)) {
 			throw new IOException("Clean Project 대상 경로 확인 필요");
 		}
 		Apply.CheckGradle(p);
-		Map<String, Entry> entries = Plan(p);
+	}
+
+	// 출력 경로와 확장자만으로 판단하지 않고 빈 출력 폴더에서 다시 만든 Ant JAR의 경로와 내용까지 확인
+	private static Set<String> Rebuilt(Project p, Path work, Path antJar) throws IOException {
+		Path classes = Safe.Local(work, p.classes);
+		Set<String> rebuilt = new HashSet<>();
+		if (antJar == null || !Files.isDirectory(classes, LinkOption.NOFOLLOW_LINKS)) {
+			return rebuilt;
+		}
+		Path oldJar = Safe.Local(work, p.jar);
+		Archive current = null, old = null;
+		for (Path file : Safe.Paths(classes, null)) {
+			Safe.Check();
+			if (!file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".class")
+					|| !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+				continue;
+			}
+			if (current == null) {
+				current = Archive.Read(antJar, false);
+			}
+			String name = classes.relativize(file).toString().replace(File.separatorChar, '/');
+			Archive.Entry entry = current.files.get(name);
+			if (entry != null) {
+				if (entry.hash.equals(Safe.Hash(file))) {
+					rebuilt.add(work.relativize(file).toString().replace(File.separatorChar, '/'));
+				}
+				continue;
+			}
+			// 소스 없이 공급된 클래스가 두 재빌드에서 동시에 사라지면 JAR 비교만으로는 알 수 없음
+			if (Files.isRegularFile(oldJar, LinkOption.NOFOLLOW_LINKS)) {
+				if (old == null) {
+					old = Archive.Read(oldJar, false);
+				}
+				Archive.Entry prior = old.files.get(name);
+				if (prior != null && prior.hash.equals(Safe.Hash(file))) {
+					throw new IOException("기존 Ant JAR의 클래스가 재빌드에서 누락됨  " + name
+							+ "  ·  소스 또는 라이브러리를 확인한 뒤 다시 분석하세요.");
+				}
+			}
+		}
+		return rebuilt;
+	}
+
+	static CleanProject Prepare(Project p, Path work, CleanProject previous, Set<String> selection, Path antJar) throws IOException {
+		CheckWorkspace(p, work);
+		Set<String> rebuilt = Rebuilt(p, work, antJar);
+		Map<String, Entry> entries = Plan(p, rebuilt);
 		Set<String> selected = new LinkedHashSet<>();
 		if (previous == null) {
 			if (selection != null) {
@@ -114,7 +164,7 @@ final class CleanProject {
 				throw new IOException("기존 Gradle 설정이 남아 있어 자동 빌드를 보류합니다. 경로를 확인하세요.  " + name);
 			}
 		}
-		return new CleanProject(entries, selected, files, directories, Safe.Snapshot(work, null));
+		return new CleanProject(entries, selected, files, directories, Safe.Snapshot(work, null), rebuilt);
 	}
 
 	// 보호 항목이나 트리에 없던 경로는 추가할 수 없고 남기는 자식이 있으면 부모 폴더도 남겨야 함
@@ -148,7 +198,7 @@ final class CleanProject {
 	}
 
 	void CheckPlan(Project p) throws IOException {
-		CheckEntries(Plan(p));
+		CheckEntries(Plan(p, rebuilt));
 		Validate(selected);
 	}
 
@@ -228,7 +278,7 @@ final class CleanProject {
 	}
 
 	// 빌드 입력과 실행에 필요한 파일을 먼저 보호하고 확인할 수 없는 파일은 직접 선택할 때만 삭제
-	private static Entry Classify(Project p, String path, String name, boolean required, boolean ide) {
+	private static Entry Classify(Project p, String path, String name, boolean required, boolean ide, boolean rebuilt) {
 		if (path.equals("build.xml")) {
 			return new Entry(false, false, true, "Ant 빌드 파일");
 		}
@@ -260,10 +310,12 @@ final class CleanProject {
 			return new Entry(false, false, false, "설정·인터페이스 정의");
 		}
 		if (name.endsWith(".class")) {
-			return new Entry(false, true, true, "컴파일 결과");
+			return rebuilt ? new Entry(false, true, true, "재빌드한 클래스")
+					: new Entry(false, true, false, "실행용 클래스 확인 · 개별 선택", true);
 		}
 		if (TEMP.matcher(name).matches()) {
-			return new Entry(false, true, true, "임시 파일");
+			return name.equals(".ds_store") || name.equals("thumbs.db") ? new Entry(false, true, true, "임시 파일")
+					: new Entry(false, true, false, "실행 데이터 확인 · 개별 선택", true);
 		}
 		if (path.startsWith("build-gradle/")) {
 			return new Entry(false, true, true, "Gradle 빌드 결과");
@@ -271,7 +323,7 @@ final class CleanProject {
 		return new Entry(false, true, false, "직접 선택");
 	}
 
-	private static Map<String, Entry> Plan(Project p) throws IOException {
+	private static Map<String, Entry> Plan(Project p, Set<String> rebuilt) throws IOException {
 		Path root = p.root;
 		Map<String, Entry> entries = new TreeMap<>();
 		Set<Path> keep = new HashSet<>(), projects = new HashSet<>(), retained = new HashSet<>();
@@ -359,12 +411,13 @@ final class CleanProject {
 			} else {
 				boolean required = keep.contains(item) || name.endsWith(".java") && p.sources.stream().anyMatch(set -> Included(root, item, set))
 						|| inputs.stream().anyMatch(set -> Included(root, item, set));
-				entry = Classify(p, path, name, required, ide);
+				entry = Classify(p, path, name, required, ide, rebuilt.contains(path));
 			}
 			entries.put(path, entry);
 			if (!entry.defaultSelected) {
 				retained.add(item.getParent());
-				if (!entry.selectable) {
+				// 개별 선택 항목이 있는 폴더는 일괄 삭제하지 않음
+				if (!entry.selectable || entry.individual) {
 					Keep(root, item, keep);
 				}
 			}

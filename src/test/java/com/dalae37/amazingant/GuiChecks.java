@@ -361,7 +361,7 @@ public final class GuiChecks {
 		JTree tree = choices.tree;
 		Set<String> initial = choices.Selections().get(p);
 		Check(tree.isShowing() && initial.equals(p.clean.selected) && initial.contains("build.xml")
-				&& initial.contains("scratch.tmp") && !initial.contains("old/log.txt") && !initial.contains("src/other.txt")
+				&& !initial.contains("scratch.tmp") && !initial.contains("old/log.txt") && !initial.contains("src/other.txt")
 				&& dialog.consent.getText().contains("삭제 목록"), "검증한 정리 기본값 표시");
 		Toggle(tree, "build.xml", true);
 		Toggle(tree, "src/Version.java", true);
@@ -369,15 +369,30 @@ public final class GuiChecks {
 		Check(initial.equals(choices.Selections().get(p)), "필수 삭제 설정과 소스, lib JAR 변경 차단");
 		Toggle(tree, "", false);
 		Set<String> all = choices.Selections().get(p);
+		Check(!all.contains("scratch.tmp") && !all.contains("state") && !all.contains("state/cursor.TeMp")
+				&& !all.contains("state/Plugin.class"), "개별 선택 항목 및 상위 폴더 일괄 삭제 방지");
 		Check(all.contains("old/log.txt") && !all.contains("src/Version.java") && !all.contains("lib/plugins/optional.jar"),
 				"프로젝트 일괄 선택 시 보호 항목 제외");
+		Toggle(tree, "state/cursor.TeMp", false);
+		Toggle(tree, "", true);
+		Check(!choices.Selections().get(p).contains("state/cursor.TeMp")
+				&& !choices.Selections().get(p).contains("old/log.txt"), "프로젝트 선택 해제 시 개별 선택도 해제");
+		Toggle(tree, "", false);
+		Check(!choices.Selections().get(p).contains("state/cursor.TeMp"), "프로젝트 재선택에서 개별 선택 항목 제외");
 		Toggle(tree, "old/log.txt", true);
 		Check(!choices.Selections().get(p).contains("old"), "파일을 남기면 상위 폴더도 유지");
+		Toggle(tree, "state/cursor.TeMp", true);
+		Check(choices.Selections().get(p).contains("state/cursor.TeMp"), "실행 데이터 개별 선택");
+		Toggle(tree, "state", false);
+		Check(!choices.Selections().get(p).contains("state/cursor.TeMp"), "개별 선택 항목만 있는 폴더의 선택 해제");
+		Toggle(tree, "state/Plugin.class", true);
 		choices.reset.doClick();
 		Check(initial.equals(choices.Selections().get(p)), "삭제 기본값 복원");
 		dialog.consent.doClick();
 		Toggle(tree, "old", true);
 		Check(!dialog.consent.isSelected() && !dialog.apply.isEnabled(), "삭제 항목 변경 시 재동의");
+		Toggle(tree, "scratch.tmp", false);
+		Check(choices.Selections().get(p).contains("scratch.tmp"), "임시 파일 개별 선택");
 		Toggle(tree, "scratch.tmp", false);
 		Set<String> selected = choices.Selections().get(p);
 		Check(selected.contains("old") && selected.contains("old/log.txt") && !selected.contains("scratch.tmp")
@@ -441,6 +456,8 @@ public final class GuiChecks {
 		Fixtures.SourceJar(root);
 		UnitChecks.Write(root.resolve("old/log.txt"), "이전 로그");
 		UnitChecks.Write(root.resolve("scratch.tmp"), "보존할 임시 파일");
+		UnitChecks.Write(root.resolve("state/cursor.TeMp"), "47");
+		UnitChecks.Write(root.resolve("state/Plugin.class"), "plugin");
 		UnitChecks.Library(root.resolve("lib/plugins/optional.jar"), "1");
 		String original = Safe.Snapshot(root, null);
 		SwingUtilities.invokeAndWait(() -> ChooseProject(root));

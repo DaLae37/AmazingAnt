@@ -16,6 +16,10 @@ final class CleanChecks {
 	}
 
 	private static Project Prepare(Project p, Set<String> selected) throws IOException {
+		return Prepare(p, selected, null);
+	}
+
+	private static Project Prepare(Project p, Set<String> selected, Path antJar) throws IOException {
 		Check(p.Analyzed(), p.Review());
 		Path work = Files.createTempDirectory(p.root.getParent(), "copy-");
 		try {
@@ -23,7 +27,7 @@ final class CleanChecks {
 			p.eclipseApproved = p.encodingApproved = p.factoryApproved = true;
 			p.eclipse.Prepare(p, work);
 			p.charset.ConvertCopy(p, work);
-			p.clean = selected == null ? CleanProject.Prepare(p, work) : CleanProject.Prepare(p, work, p.clean, selected);
+			p.clean = CleanProject.Prepare(p, work, p.clean, selected, antJar);
 			p.result = new Comparison.Result();
 			p.result.left = "a";
 			p.result.right = "b";
@@ -38,7 +42,12 @@ final class CleanChecks {
 	private static void Rollback(Path parent) throws Exception {
 		Path root = parent.resolve("app");
 		Fixtures.SourceJar(root);
-		Path old = Write(root.resolve("bin/demo/Old$Inner.class"), "old");
+		Path old = root.resolve("bin/demo/Old$Inner.class");
+		Files.createDirectories(old.getParent());
+		try (InputStream in = CleanChecks.class.getResourceAsStream("CleanChecks.class")) {
+			Files.copy(in, old);
+		}
+		Path rebuilt = Jar(parent.resolve("rebuilt.jar"), Collections.singletonMap("demo/Old$Inner.class", Files.readAllBytes(old)), false);
 		Write(root.resolve("jar/app.jar"), "old");
 		Path prefs = Write(root.resolve(".settings/java.prefs"), "prefs");
 		Path svn = Write(root.resolve(".settings/.svn/entries"), "svn");
@@ -47,7 +56,7 @@ final class CleanChecks {
 		Write(root.resolve(".classpath"), "<classpath><classpathentry kind='lib' path='../tools.jar'/></classpath>");
 		Path legacy = Fixtures.Legacy(root.resolve("src/Legacy.java"), "MS949");
 		String original = Safe.Snapshot(root, null);
-		Project p = Prepare(AntAnalyzer.Analyze(root, ""));
+		Project p = Prepare(AntAnalyzer.Analyze(root, ""), null, rebuilt);
 		Check(p.clean.files.contains("bin/demo/Old$Inner.class") && p.clean.directories.containsAll(Arrays.asList("bin", "jar")), p.clean.directories);
 		Apply.Run(p, false, false);
 		Check(p.applied.contains("삭제 목록") && p.backupPath == null, p.applied);
@@ -177,17 +186,17 @@ final class CleanChecks {
 			Check(item != null && !item.selectable && !item.defaultSelected && !plan.selected.contains(name), name);
 			Reject(plan, name);
 		}
-		for (String name : Arrays.asList(".classpath", ".settings/keep.prefs", ".settings/delete.prefs", ".idea/workspace.xml", "keep.tmp")) {
+		for (String name : Arrays.asList(".classpath", ".settings/keep.prefs", ".settings/delete.prefs", ".idea/workspace.xml")) {
 			CleanProject.Entry item = plan.entries.get(name);
 			Check(item != null && item.selectable && item.defaultSelected && plan.selected.contains(name), name);
 		}
-		for (String name : Arrays.asList("src/other.txt", "old.log", "docs", "docs/guide.txt", "empty")) {
+		for (String name : Arrays.asList("keep.tmp", "src/other.txt", "old.log", "docs", "docs/guide.txt", "empty")) {
 			CleanProject.Entry item = plan.entries.get(name);
 			Check(item != null && item.selectable && !item.defaultSelected && !plan.selected.contains(name), name);
 		}
 		// 설정 폴더 전체를 선택하지 않고 그 안의 파일 하나만 삭제
 		Set<String> selected = new LinkedHashSet<>(plan.selected);
-		selected.removeAll(Arrays.asList(".classpath", ".settings", ".settings/keep.prefs", "keep.tmp"));
+		selected.removeAll(Arrays.asList(".classpath", ".settings", ".settings/keep.prefs"));
 		selected.addAll(Arrays.asList("docs", "docs/guide.txt", "empty"));
 		Prepare(p, selected);
 		Check(p.clean.selected.equals(selected) && !plan.selected.contains("docs"), "선택 내용과 기존 검증 목록 분리");
@@ -221,6 +230,9 @@ final class CleanChecks {
 		Apply.Run(p, false, false, true);
 		Check(!p.Ready() && p.backupPath == null && Files.exists(old) && Files.notExists(root.resolve("build.gradle")), p.ApplyDetail());
 		Project race = Prepare(AntAnalyzer.Analyze(root, ""));
+		Set<String> selected = new LinkedHashSet<>(race.clean.selected);
+		selected.add("old/previous.tmp");
+		Prepare(race, selected);
 		Path added = root.resolve("old/new.txt");
 		Apply.Run(race, false, false, true, () -> {
 			if (Files.notExists(old)) {

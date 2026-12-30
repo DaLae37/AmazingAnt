@@ -77,6 +77,8 @@ final class Project {
 	String ant = "대기", gradle = "대기", applied = "대기", reason = "";
 	String antLog = "", gradleLog = "", antFailure = "", gradleFailure = "", verifiedFingerprint = "";
 	Comparison.Result result;
+	// Ant 빌드가 실패하면 정리 목록 생성 전이라도 선택한 검증 방식을 유지
+	boolean cleanRequested;
 	CleanProject clean;
 
 	Project(Path root) {
@@ -134,7 +136,7 @@ final class Project {
 
 	// 강제 전환도 사본 준비, 사용자 승인과 원본 검사를 통과한 경우에만 허용
 	boolean Forceable() {
-		return clean == null && appliedPath == null && !verified && !verifiedFingerprint.isEmpty() && Analyzed()
+		return !cleanRequested && clean == null && appliedPath == null && !verified && !verifiedFingerprint.isEmpty() && Analyzed()
 				&& !script.isEmpty() && !settings.isEmpty() && Approved() && (charset.changes.isEmpty() || encodingApproved)
 				&& (skipped ? !warnings.isEmpty() : result != null || ant.equals("실패") || gradle.equals("실패"));
 	}
@@ -180,6 +182,7 @@ final class Project {
 
 	void Reset() {
 		verified = skipped = encodingApproved = eclipseApproved = factoryApproved = strict = false;
+		cleanRequested = false;
 		clean = null;
 		result = null;
 		reason = antLog = gradleLog = antFailure = gradleFailure = verifiedFingerprint = "";

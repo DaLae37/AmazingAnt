@@ -162,6 +162,7 @@ public final class IntegrationChecks {
 		UnitChecks.Write(root.resolve("logs/old.log"), "old");
 		UnitChecks.Write(root.resolve("docs/guide.txt"), "guide");
 		UnitChecks.Write(root.resolve("keep.tmp"), "keep");
+		UnitChecks.Write(root.resolve("Thumbs.db"), "cache");
 		Files.createDirectories(root.resolve("empty/sub"));
 		Path head = UnitChecks.Write(root.resolve(".git/HEAD"), "ref: refs/heads/main\n");
 		String hash = Safe.Hash(head);
@@ -175,7 +176,7 @@ public final class IntegrationChecks {
 			// lib에 보관하더라도 Ant에서 제외한 JAR은 컴파일 클래스패스에 추가하지 않음
 			Check(!p.classpath.contains("lib/skip-1.jar") && !p.script.contains("lib/skip-1.jar"), p.script);
 			p.script += "\nif (!file('lib/skip-1.jar').isFile()) throw new GradleException('Clean Project')\n"
-					+ "println 'CLEAN_FILES=' + file('docs/guide.txt').isFile() + ',' + file('keep.tmp').isFile()\n";
+					+ "println 'CLEAN_FILES=' + file('docs/guide.txt').isFile() + ',' + file('Thumbs.db').isFile()\n";
 			builds.Verify(p, null);
 			Check(p.verified && p.clean != null && p.gradleLog.contains("CLEAN_FILES=true,false") && before.equals(Safe.Snapshot(root, null)),
 					p.reason + "\n" + p.antLog + "\n" + p.gradleLog);
@@ -183,12 +184,12 @@ public final class IntegrationChecks {
 					"resources/message.txt", "resources/private.txt", "resources/app/data.xml", "resources/app/other.xml",
 					"lib/tools-1.jar", "lib/extra-1.jar", "lib/skip-1.jar", "libs/unused.jar", "logs/old.log");
 			List<String> removed = Arrays.asList("build.xml", "build/classes/demo/Hello.class", "dist/hello.jar");
-			Check(p.clean.files.containsAll(removed) && p.clean.files.contains("keep.tmp") && Collections.disjoint(p.clean.files, keep)
+			Check(p.clean.files.containsAll(removed) && !p.clean.files.contains("keep.tmp") && p.clean.files.contains("Thumbs.db") && Collections.disjoint(p.clean.files, keep)
 					&& !p.clean.directories.contains("empty/sub") && !p.clean.files.contains("docs/guide.txt"), p.clean.selected);
 
 			// 기본 삭제할 임시 파일은 남기고 문서 폴더를 선택. 검증 사본에서 실제로 바뀐 항목을 빌드 로그로 확인
 			Set<String> selected = new LinkedHashSet<>(p.clean.selected);
-			selected.remove("keep.tmp");
+			selected.remove("Thumbs.db");
 			Collections.addAll(selected, "docs", "docs/guide.txt");
 			Check(builds.Reverify(p, selected) && p.verified && p.clean.selected.equals(selected)
 					&& p.gradleLog.contains("CLEAN_FILES=false,true") && before.equals(Safe.Snapshot(root, null)),
@@ -200,7 +201,8 @@ public final class IntegrationChecks {
 				Check(Files.notExists(root.resolve(file)) && Files.isRegularFile(p.backupPath.resolve(file)), file);
 			}
 			Check(Files.notExists(root.resolve("docs")) && Files.isRegularFile(p.backupPath.resolve("docs/guide.txt"))
-					&& Files.isDirectory(root.resolve("empty/sub")) && Files.isRegularFile(root.resolve("keep.tmp")), p.ApplyDetail());
+					&& Files.isDirectory(root.resolve("empty/sub")) && Files.isRegularFile(root.resolve("keep.tmp"))
+					&& Files.isRegularFile(root.resolve("Thumbs.db")), p.ApplyDetail());
 			for (String file : keep) {
 				Check(Safe.Hash(root.resolve(file)).equals(Safe.Hash(p.backupPath.resolve(file))), file);
 			}
@@ -210,6 +212,7 @@ public final class IntegrationChecks {
 			Check(result.Success(false) && Archive.Read(jar, false).files.keySet().containsAll(
 					Arrays.asList("Use.class", "config/message.txt", "app/data.xml")), result.Summary());
 			CleanFailure(parent.resolve("failure"), builds);
+			CleanRuntimeChecks.Run(parent.resolve("runtime"), builds);
 		}
 		System.out.println("Clean Project 선택 변경 및 재검증, 실패 시 적용 차단, lib 보호, 백업과 전환 후 재빌드 및 JAR 비교 통과");
 	}
@@ -220,6 +223,16 @@ public final class IntegrationChecks {
 		UnitChecks.Write(root.resolve("manual.txt"), "required");
 		String before = Safe.Snapshot(root, null);
 		Project p = AntAnalyzer.Analyze(root, "");
+		// 정리 목록을 만들기 전 Ant가 실패해도 일반 강제 전환으로 우회할 수 없음
+		p.target = "missing-ant-target";
+		builds.Verify(p, null);
+		Check(p.ant.equals("실패") && !p.Forceable() && !p.Ready(), p.reason);
+		Apply.Force(p);
+		Check(p.appliedPath == null && p.backupPath == null && before.equals(Safe.Snapshot(root, null)), p.ApplyDetail());
+		Path report = root.resolveSibling("failed-clean.json");
+		Report.Save(report, Collections.singletonList(p));
+		Check(new String(Safe.Read(report), StandardCharsets.UTF_8).contains("\"Clean Project\":true"), "정리 모드 실패 보고서");
+		p.target = "jar";
 		p.script += "\nif (!file('manual.txt').exists()) throw new GradleException('MISSING_MANUAL')\n";
 		builds.Verify(p, null);
 		Check(p.verified && !p.clean.selected.contains("manual.txt"), p.reason + "\n" + p.gradleLog);

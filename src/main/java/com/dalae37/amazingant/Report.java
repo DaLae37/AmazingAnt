@@ -94,7 +94,7 @@ final class Report {
 		row.put("Ant 백업 경로", p.backupPath == null ? "" : p.backupPath);
 		row.put("삭제한 Ant 설정", Removed(p, p.antFiles));
 		row.put("삭제한 Eclipse 설정", Removed(p, p.eclipseFiles));
-		row.put("Clean Project", p.clean != null);
+		row.put("Clean Project", p.cleanRequested || p.clean != null);
 		row.put("정리한 파일", p.appliedPath == null || p.clean == null ? Collections.emptyList() : p.clean.files);
 		row.put("정리한 폴더", p.appliedPath == null || p.clean == null ? Collections.emptyList() : p.clean.directories);
 		return row;

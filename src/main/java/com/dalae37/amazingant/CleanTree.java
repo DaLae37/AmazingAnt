@@ -20,13 +20,17 @@ final class CleanTree extends JPanel {
 		final transient Project project;
 		final String path;
 		final transient CleanProject.Entry entry;
-		int total, checked, selectable, selected;
+		int total, checked, selectable, selected, individualSelected;
 
 		Node(Project project, String path) {
 			super(project == null ? "" : path.isEmpty() ? project.name : path.substring(path.lastIndexOf('/') + 1));
 			this.project = project;
 			this.path = path;
 			entry = path.isEmpty() ? null : project.clean.entries.get(path);
+		}
+
+		boolean CanToggle() {
+			return selectable > 0 || individualSelected > 0;
 		}
 
 		Node Parent() {
@@ -56,7 +60,7 @@ final class CleanTree extends JPanel {
 					}
 					for (Node n = node; n != null; n = n.Parent()) {
 						n.total++;
-						if (node.entry.selectable) {
+						if (node.entry.selectable && (node == n || !node.entry.individual)) {
 							n.selectable++;
 						}
 					}
@@ -82,18 +86,21 @@ final class CleanTree extends JPanel {
 			changed += node.project.clean.selected.contains(node.path) == value ? -1 : 1;
 			for (Node n = node; n != null; n = n.Parent()) {
 				n.checked += delta;
-				if (node.entry.selectable) {
+				if (node != n && node.entry.individual) {
+					n.individualSelected += delta;
+				} else if (node.entry.selectable) {
 					n.selected += delta;
 				}
 			}
 		}
 
 		void Select(Node node, boolean reset) {
-			boolean value = node.selected < node.selectable;
+			// 상위 체크로 개별 삭제를 추가하지 않음. 개별 선택이 남아 있을 때 상위 해제로 모두 취소 가능
+			boolean value = node.individualSelected == 0 && node.selected < node.selectable;
 			Enumeration<?> items = node.preorderEnumeration();
 			while (items.hasMoreElements()) {
 				Node item = (Node)items.nextElement();
-				if (item.entry != null && item.entry.selectable) {
+				if (item.entry != null && item.entry.selectable && (reset || !value || item == node || !item.entry.individual)) {
 					Mark(item, reset ? item.entry.defaultSelected : value);
 				}
 			}
@@ -171,7 +178,7 @@ final class CleanTree extends JPanel {
 			return;
 		}
 		Node node = (Node)path.getLastPathComponent();
-		if (node.selectable > 0) {
+		if (node.CanToggle()) {
 			model.Select(node, false);
 			Update();
 		}
@@ -241,7 +248,7 @@ final class CleanTree extends JPanel {
 			boolean group = node.entry == null;
 			boolean folder = group || node.entry.directory;
 			boolean removing = !group && model.selections.get(node.project).contains(node.path);
-			box.setEnabled(node.selectable > 0);
+			box.setEnabled(node.CanToggle());
 			box.setSelected(node.checked > 0 && node.checked == node.total);
 			partial = node.checked > 0 && node.checked < node.total;
 			name.setIcon(UIManager.getIcon(!folder ? "Tree.leafIcon" : expanded ? "Tree.openIcon" : "Tree.closedIcon"));
@@ -250,6 +257,9 @@ final class CleanTree extends JPanel {
 			reason.setForeground(removing ? WARNING : MUTED);
 			// 보호 항목이 있어 폴더 자체를 삭제할 수 없는 경우에도 선택 가능한 하위 항목의 상태를 표시
 			String selectedCount = folder && node.selectable > 0 ? "    선택 " + node.selected + " / " + node.selectable : "";
+			if (node.individualSelected > 0) {
+				selectedCount += "    개별 삭제 " + node.individualSelected + "개";
+			}
 			if (group) {
 				String path = node.project == null ? "" : node.project.root.toString();
 				reason.setText(selectedCount + "    " + (path.length() <= 60 ? path : "…" + path.substring(path.length() - 56)));

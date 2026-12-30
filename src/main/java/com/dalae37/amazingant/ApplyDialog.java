@@ -47,9 +47,9 @@ final class ApplyDialog extends JDialog {
 					14, WARNING, true), BorderLayout.SOUTH);
 			apply.setText("백업 후 강제 전환");
 		} else if (clean) {
-			top.add(Label("Clean Project  ·  체크한 항목만 삭제합니다. 폴더를 체크하면 보호 항목을 제외한 하위 항목도 선택됩니다.",
+			top.add(Label("Clean Project  ·  프로그램 실행은 검증하지 않습니다. 파일을 쓰는 작업을 중지하고 삭제 목록을 확인하세요.",
 					14, WARNING, true), BorderLayout.SOUTH);
-			consent.setText("백업 경로와 삭제 목록을 확인했으며 체크한 항목을 현재 폴더에서 삭제하는 데 동의합니다.");
+			consent.setText("백업 경로와 삭제 목록을 확인했으며 체크한 항목만 삭제하는 데 동의합니다. 개별 선택 항목은 폴더 선택에서 제외됩니다.");
 			apply.setText("백업 후 전환 및 정리");
 		} else if (selected.stream().anyMatch(p -> p.skipped)) {
 			top.add(Label("검증 안 함  ·  빌드 성공 여부와 JAR 일치 여부를 확인하지 않았습니다.", 14,
